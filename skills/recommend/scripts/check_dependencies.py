@@ -155,6 +155,7 @@ def versions_not_fixed(path: str) -> Finding:
     return Finding(
         kind="hygiene", title=f"Exact versions aren't fixed in {path}", tool="osv-scanner",
         rule="versions-not-fixed", key=path, severity="low", path=path,
+        reason="The next install can bring in versions that nobody has checked",
     )
 
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import unittest
@@ -12,6 +13,8 @@ from findings import (
     finding_id,
     load,
     merge,
+    rank_secrets,
+    repeats_a_secret,
     save,
     starting_tier,
 )
@@ -125,16 +128,100 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(len(findings), 3)
 
     def test_same_secret_in_file_and_history_is_one_finding(self):
-        [finding] = merge([secret(path="old.py", in_history=True, in_files=False), secret()])
+        old = {"path": "old.py", "line": 1, "commit": "abc1234", "date": "2026-01-02"}
+        [finding] = merge([secret(path="old.py", in_history=True, in_files=False, history=[old]), secret()])
         self.assertTrue(finding.in_history)
         self.assertTrue(finding.in_files)
-        self.assertNotEqual(finding.path, "old.py")
-        self.assertEqual(finding.path, "config.py")
-        self.assertEqual(finding.other_places, ["old.py"])
+        self.assertEqual((finding.path, finding.other_places), ("config.py", []))
+        self.assertEqual(finding.history, [old])
+
+    def test_joined_secret_keeps_the_more_exact_rule(self):
+        for pair in ([secret(rule="generic-api-key", title="Generic"), secret()],
+                     [secret(), secret(rule="generic-api-key", title="Generic")]):
+            [finding] = merge(pair)
+            self.assertEqual((finding.rule, finding.title), ("github-pat", "Leaked secret"))
 
     def test_most_urgent_comes_first(self):
         tiers = [f.tier for f in merge([code(severity="INFO"), secret(), code(rule="b", severity="WARNING")])]
         self.assertEqual(tiers, ["urgent", "mild", "low"])
+
+    def test_secret_that_is_still_used_comes_first(self):
+        used = secret(key="2", path="z.yml", in_files=False, in_history=True, ignored_places=[".env:6"])
+        self.assertEqual([f.path for f in merge([secret(path="a.py"), code(), used])][0], "z.yml")
+
+
+class RankSecretsTest(unittest.TestCase):
+    """Secrets are ranked by where they are, so that nobody has to read one to judge it."""
+
+    old = {"path": "app.yml", "line": 1, "commit": "abc1234", "date": "2026-01-02"}
+
+    def ranked(self, **changes):
+        [finding] = merge([secret(**{"rule": "generic-password", **changes})])
+        rank_secrets([finding])
+        self.assertEqual((finding.start_tier, finding.tier_set_by), ("urgent", "scanner"))
+        self.assertTrue(finding.reason)
+        return finding
+
+    def test_password_that_only_tests_hold_is_low(self):
+        for path in ("src/test/java/com/x/UserService.java", "app/UserServiceTest.java", "app/HTTPTest.java",
+                     "tests/test_login.py", "web/login.spec.ts", "scripts/smoke-test.sh",
+                     ".github/workflows/e2e.yml", "fixtures/users.json", "tests/README.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.ranked(path=path).tier, "low")
+
+    def test_password_in_an_example_or_documentation_is_mild(self):
+        for path in (".env.example", "config.sample.yml", "README.md", "README", "docs/postman/api.json", "examples/app.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.ranked(path=path).tier, "mild")
+        self.assertEqual(self.ranked(path="tests/a.py", other_places=["README.md"]).tier, "mild")
+
+    def test_password_anywhere_else_is_urgent(self):
+        for path in ("src/main/resources/application.properties", "config.py", "latest.py", "contest/app.py",
+                     "docker-compose.yml", "src/attestation.py", "prod.env"):
+            with self.subTest(path=path):
+                self.assertEqual(self.ranked(path=path).tier, "urgent")
+
+    def test_one_real_place_is_enough(self):
+        self.assertEqual(self.ranked(path="README.md", other_places=["app.yml"]).tier, "urgent")
+        self.assertEqual(self.ranked(path="README.md", in_history=True, history=[self.old]).tier, "urgent")
+
+    def test_password_that_an_ignored_file_still_uses_is_urgent(self):
+        finding = self.ranked(path="README.md", ignored_places=[".env:6"])
+        self.assertEqual(finding.tier, "urgent")
+        self.assertIn(".env:6 still uses it", finding.reason)
+        self.assertIn("still in use", finding.plain_title)
+
+    def test_key_with_a_providers_format_is_urgent(self):
+        for rule in ("github-pat", "aws-access-token"):
+            finding = self.ranked(path="tests/test_login.py", rule=rule)
+            self.assertEqual(finding.tier, "urgent")
+            self.assertIn(rule, finding.plain_title)
+
+    def test_reason_says_when_git_keeps_it(self):
+        self.assertIn("keeps every version", self.ranked(path="app.yml", in_history=True, history=[self.old]).reason)
+        self.assertNotIn("keeps every version", self.ranked(path="app.yml").reason)
+
+    def test_what_github_calls_it_is_kept(self):
+        finding = self.ranked(rule="secret-scanning", tool="GitHub secret scanning", title="Leaked secret (Stripe)")
+        self.assertEqual((finding.tier, finding.plain_title), ("urgent", ""))
+
+    def test_other_kinds_are_not_touched(self):
+        [finding] = merge([code(path="tests/a.py")])
+        rank_secrets([finding])
+        self.assertEqual((finding.tier, finding.reason), ("urgent", ""))
+
+
+class RepeatedSecretTest(unittest.TestCase):
+    def test_finds_a_secret_whatever_is_around_it(self):
+        value = "Zk9x_Qw3r!Ty7uP"
+        [leak] = merge([secret(key=hashlib.sha256(value.encode()).hexdigest())])
+        for text in (value, f"password is {value}.", f'"{value}"', f"PASSWORD={value}", f"(`{value}`)",
+                     f"user:{value}@host", f"it says '{value}', twice"):
+            with self.subTest(text=text):
+                self.assertTrue(repeats_a_secret(text, [code(), leak]))
+        for text in ("app.py:4 holds it", value[:-1], "", "PASSWORD="):
+            with self.subTest(text=text):
+                self.assertFalse(repeats_a_secret(text, [code(), leak]))
 
 
 class SavingTest(support.ProjectTest):

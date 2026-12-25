@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -24,10 +25,22 @@ def package(holes=("CVE-1",), path="requirements.txt"):
                    vulnerabilities=[{"ids": [i], "summary": "", "severity": "9.8", "fixed_version": "3"} for i in holes])
 
 
-def leak(in_history=False):
-    return Finding(kind="secret", title="Leaked secret (github-pat)", tool="betterleaks", rule="github-pat",
-                   key="f1", severity="high", path="config.py", line=1, in_history=in_history,
-                   in_files=not in_history)
+def leak(in_history=False, **changes):
+    values = dict(kind="secret", title="Leaked secret (github-pat)", tool="betterleaks", rule="github-pat",
+                  key="f1", severity="high", path="config.py", line=1, in_history=in_history, in_files=not in_history)
+    return Finding(**{**values, **changes})
+
+
+def still_used():
+    """A password that was committed once, and that .env still holds."""
+    old = {"path": "app.properties", "line": 4, "commit": "1a2b3c4", "date": "2026-01-02"}
+    return leak(in_history=True, rule="generic-password", path="app.properties", line=4, history=[old],
+                ignored_places=[".env:6"])
+
+
+def kept(path, number=1):
+    return Finding(kind="hygiene", title=f"{number} possible secrets in {path}, a file that git ignores",
+                   tool="betterleaks", rule="secret-in-ignored-file", key="", severity="low", path=path)
 
 
 class ScanTest(support.ProjectTest):
@@ -154,7 +167,96 @@ class ScanTest(support.ProjectTest):
         self.assertNotIn('"fixed_in"', output)
         self.assertIn('"partly_fixed_in": "3"', output)
 
+    def test_missing_fix_is_spelled_out(self):
+        found = package()
+        found.vulnerabilities[0]["fixed_version"] = ""
+        _, output = self.run_scan("scan", dependencies=[found])
+        self.assertIn('"fixed_in": "no fixed version is known"', output)
+        self.assertNotIn("fixed_in", self.run_scan("scan", code=[risky()])[1])
+
+    def test_committed_password_says_when_and_that_it_is_still_used(self):
+        _, output = self.run_scan("scan", secrets=[still_used()])
+        self.assertIn("git history (app.properties:4, commit 1a2b3c4 of 2026-01-02)", output)
+        self.assertIn(".env:6 still uses it", output)
+
+    def test_only_code_and_packages_are_left_to_rank(self):
+        _, output = self.run_scan("scan", code=[risky()], dependencies=[package()], secrets=[leak(), kept(".env")])
+        ranked, to_rank = output.split("To rank (2)")
+        ids = {f["kind"]: i for i, f in self.saved().items()}
+        for kind in ("code", "dependency"):
+            self.assertIn(ids[kind], to_rank)
+        for kind in ("secret", "hygiene"):
+            self.assertIn(ids[kind], ranked)
+            self.assertNotIn(ids[kind], to_rank)
+        self.assertIn("Don't open", ranked)
+        self.assertIn("Don't open", self.run_scan("scan", secrets=[kept(".env")])[1])
+        _, output = self.run_scan("scan", code=[risky()])
+        self.assertNotIn("Don't open", output)
+        self.assertNotIn("Ranked by Survol", output)
+
+    def test_older_files_in_the_history_are_not_shown_as_current_ones(self):
+        old = {"path": "old.py", "line": 1, "commit": "abc1234", "date": "2026-01-02"}
+        here = {**old, "path": "config.py"}
+        found = leak(in_history=True, in_files=True, history=[here, old], other_places=["b.py"])
+        _, output = self.run_scan("scan", secrets=[found])
+        self.assertIn("in config.py:1, also in b.py, also in git history (old.py:1, commit abc1234 of 2026-01-02)", output)
+
     # rank
+
+    def test_ranking_cant_change_a_secret(self):
+        self.run_scan("scan", secrets=[still_used()])
+        before = self.saved()
+        for tier in ("low", "urgent"):
+            exit_code, output = self.rank(
+                {"id": self.only_id(), "tier": tier, "title": "Nothing", "reason": "Never committed"})
+            self.assertEqual(exit_code, 0)
+            self.assertIn("Secrets are ranked by where they are", output)
+            self.assertNotIn("Never committed", output)
+            self.assertIn(".env:6 still uses it", output)
+            self.assertEqual(self.saved(), before)
+
+    def test_secret_that_is_still_used_stays_on_top(self):
+        self.run_scan("scan", secrets=[still_used()], code=[risky()])
+        code = next(i for i, f in self.saved().items() if f["kind"] == "code")
+        self.rank({"id": code, "tier": "urgent", "reason": "r"})
+        self.assertEqual([f["kind"] for f in self.saved().values()], ["secret", "code"])
+
+    def test_you_can_lower_any_secret(self):
+        self.run_scan("scan", secrets=[still_used()])
+        self.assertEqual(self.run_scan("set-tier", self.only_id(), "low", "I changed it")[0], 0)
+        self.run_scan("scan", secrets=[still_used()])
+        saved = self.saved()[self.only_id()]
+        self.assertEqual((saved["tier"], saved["reason"]), ("low", "I changed it"))
+
+    def test_password_in_a_test_shows_both_ratings(self):
+        self.run_scan("scan", secrets=[leak(rule="generic-password", path="tests/test_login.py")])
+        _, output = self.rank()
+        self.assertIn("Low (scanner: Urgent)", output)
+        self.assertNotIn("ranked by", output)
+
+    def test_no_text_may_repeat_a_leaked_secret(self):
+        value = support.fake_key()
+        found = leak(key=hashlib.sha256(value.encode()).hexdigest())
+        self.run_scan("scan", secrets=[found], code=[risky()])
+        ids = {f["kind"]: i for i, f in self.saved().items()}
+        for field in ("title", "reason"):
+            entry = {"id": ids["code"], "tier": "urgent", "title": "t", "reason": "r", field: f"it holds '{value}'."}
+            exit_code, output = self.rank(entry)
+            self.assertEqual(exit_code, 2)
+            self.assertIn("repeats a leaked", output)
+            self.assertNotIn(value, output)
+        exit_code, output = self.run_scan("set-tier", ids["secret"], "low", f"{value} was fake")
+        self.assertEqual(exit_code, 2)
+        saved = "".join((self.project / ".survol" / name).read_text(encoding="utf-8")
+                        for name in ("findings.json", "report.md"))
+        self.assertNotIn(value, output + saved)
+
+    def test_hygiene_needs_no_entry(self):
+        self.run_scan("scan", secrets=[kept("logs/app.log", 500)], code=[risky()])
+        code = next(i for i, f in self.saved().items() if f["kind"] == "code")
+        _, output = self.rank({"id": code, "tier": "urgent", "reason": "r"})
+        self.assertNotIn("ranked", output)
+        self.assertIn("logs/app.log", output)
 
     def test_rank_refuses_lower_tier_without_reason(self):
         self.run_scan("scan", code=[risky()])
@@ -173,9 +275,8 @@ class ScanTest(support.ProjectTest):
         self.assertEqual(self.run_scan("rank", str(self.project / "broken.json"))[0], 2)
 
     def test_rank_cannot_lose_a_finding(self):
-        self.run_scan("scan", code=[risky()], secrets=[leak()])
-        code = next(i for i, f in self.saved().items() if f["kind"] == "code")
-        exit_code, output = self.rank({"id": code, "tier": "low", "reason": "Test code"})
+        self.run_scan("scan", code=[risky(), risky(path="b.py")])
+        exit_code, output = self.rank({"id": next(iter(self.saved())), "tier": "low", "reason": "Test code"})
         self.assertEqual(exit_code, 0)
         self.assertEqual(len(self.saved()), 2)
         self.assertTrue(all(identifier in output for identifier in self.saved()))
@@ -209,6 +310,13 @@ class ScanTest(support.ProjectTest):
         result = CheckResult(findings=[risky()], not_checked=["Java: no rules"])
         self.run_scan("scan", code_result=result)
         self.assertIn("Java: no rules", self.rank({"id": self.only_id(), "tier": "low", "reason": "r"})[1])
+
+    def test_a_new_scan_drops_the_old_ranking(self):
+        self.run_scan("scan", code=[risky()])
+        self.rank({"id": self.only_id(), "tier": "low", "reason": "True last month"})
+        self.run_scan("scan", code=[risky()])
+        self.assertEqual(self.run_scan("rank")[0], 2)
+        self.assertEqual(self.saved()[self.only_id()]["tier"], "urgent")
 
     def test_rank_without_a_scan_is_refused(self):
         exit_code, output = self.rank()
@@ -361,6 +469,17 @@ class ScanTest(support.ProjectTest):
         exit_code, output = self.run_scan("recheck", self.only_id(), secrets=[leak(in_history=True)])
         self.assertEqual(exit_code, 1)
         self.assertIn("git history", output)
+
+    def test_recheck_says_that_a_committed_password_is_still_used(self):
+        self.run_scan("scan", secrets=[still_used()])
+        exit_code, output = self.run_scan("recheck", self.only_id(), secrets=[still_used()])
+        self.assertEqual(exit_code, 1)
+        self.assertIn(".env:6 still uses it", output)
+        changed = still_used()
+        changed.ignored_places = []
+        exit_code, output = self.run_scan("recheck", self.only_id(), secrets=[changed])
+        self.assertEqual(exit_code, 1)
+        self.assertNotIn("still uses", output)
 
     def test_recheck_of_an_unknown_id_could_not_check(self):
         self.run_scan("scan", code=[risky()])

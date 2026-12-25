@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import support
 import practice
 import scan
+from findings import load, repeats_a_secret
 
 
 @unittest.skipUnless(os.environ.get("SURVOL_REAL_SCANNERS"), "set SURVOL_REAL_SCANNERS=1 to run it")
@@ -51,6 +52,26 @@ class PracticeTest(support.ProjectTest):
         self.assertEqual([f for f in found["clean"].values() if f["tier"] == "urgent"], [])
         for secret in (key, old_key):
             self.assertNotIn(secret, everything)
+
+    def test_committed_password_that_is_still_used(self):
+        password = "Vq7#mL" + support.fake_key()[4:14]
+        practice.write(self.project, {".gitignore": ".env\nbuild/\n", "src/app.properties":
+                                      f"db.url=jdbc:postgresql://localhost/shop\ndb.password={password}\n"})
+        practice.commit(self.project, "Shop")
+        practice.write(self.project, {"src/app.properties": "db.password=${DB_PASSWORD}\n",
+                                      ".env": f"DB_PASSWORD={password}\n",
+                                      "build/src/app.properties": f"db.password={password}\n"})
+        practice.commit(self.project, "Move the password out")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(scan.main(["scan", str(self.project)]), 0)
+        findings, _ = load(self.project)
+        [leak] = [f for f in findings if f.kind == "secret"]
+        self.assertEqual((leak.path, leak.line, leak.in_files), ("src/app.properties", 2, False))
+        self.assertEqual(leak.ignored_places, [".env:1"])
+        self.assertRegex(output.getvalue(), r"commit [0-9a-f]{7} of 20\d\d-\d\d-\d\d")
+        self.assertTrue(repeats_a_secret(f"the password is {password}.", findings), "betterleaks changed its hashes")
+        self.assertNotIn(password, output.getvalue())
 
     def test_recheck_only_says_gone_after_a_real_fix(self):
         gone, still_there, could_not_check = 0, 1, 2

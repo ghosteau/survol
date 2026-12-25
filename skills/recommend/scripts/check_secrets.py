@@ -1,16 +1,16 @@
 """Finds leaked passwords and keys, using betterleaks.
 
-Only the rule, the place and the fingerprint of a secret are ever read from the
-report. Its value, the commit message and the author stay behind.
+Only the rule, the place, the commit's ID and date, and the fingerprint of a secret are
+ever read from the report. Its value, the commit message and the author stay behind.
 """
 
 import json
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from files import SKIPPED_FOLDERS
-from findings import CheckResult, Finding, tidy_path
+from findings import CheckResult, Finding, looks_made_up, tidy_path, worst
 from tools import run_tool, why_failed
 
 GOOD_CODES = (0, 1)  # nothing found, secrets found
@@ -27,13 +27,19 @@ def read_betterleaks(report: dict, in_history: bool) -> list[Finding]:
         path = tidy_path(location.get("path", ""))
         if SKIPPED_FOLDERS & set(path.split("/")):
             continue
-        findings.append(Finding(
+        finding = Finding(
             kind="secret", title=f"Leaked secret ({rule})", tool="betterleaks", rule=rule,
             key=entry["match"].get("fingerprint") or f"{rule} {path}",
             severity=entry.get("confidence", ""), path=path, line=location.get("start_line"),
             in_history=in_history, in_files=not in_history,
-        ))
-    return findings
+        )
+        if in_history:
+            details = entry.get("attributes") or {}
+            finding.history = [{"path": path, "line": finding.line, "commit": details.get("git.sha", "")[:7],
+                                "date": details.get("git.date", "")[:10]}]
+        findings.append(finding)
+    # The first sighting of a secret decides where it is shown.
+    return sorted(findings, key=lambda f: (looks_made_up(f.path), f.history[0]["date"] if f.history else ""))
 
 
 def ask_git(project: Path, *arguments: str) -> str:
@@ -48,20 +54,41 @@ def ignored_paths(project: Path, paths: list[str]) -> set[str]:
     return ignored
 
 
-def set_apart_well_kept(project: Path, findings: list[Finding]) -> None:
+def well_kept(path: str, secrets: list[Finding], reason: str) -> Finding:
+    """One finding for all the secrets of an ignored file: a log or a program can hold hundreds."""
+    count = len({finding.key for finding in secrets})
+    what = "Secret" if count == 1 else f"{count} possible secrets"
+    return Finding(
+        kind="hygiene", title=f"{what} in {path}, a file that git ignores", tool="betterleaks",
+        rule="secret-in-ignored-file", key="", severity=worst("code", [finding.severity for finding in secrets]),
+        path=path, line=secrets[0].line if count == 1 and secrets[0].path == path else None, reason=reason,
+    )
+
+
+def set_apart_well_kept(project: Path, findings: list[Finding], read_history: bool) -> list[Finding]:
     """A secret that is only in files git ignores is where it should be, so it isn't a leak."""
     sightings = defaultdict(list)
     for finding in findings:
         sightings[finding.key].append(finding)
     in_files = sorted({finding.path for finding in findings if not finding.in_history})
     ignored = ignored_paths(project, in_files) if in_files else set()
+    leaked, kept = [], defaultdict(list)
     for group in sightings.values():
-        if any(finding.in_history or finding.path not in ignored for finding in group):
+        exposed = {finding.path for finding in group if finding.in_history or finding.path not in ignored}
+        if not exposed:
+            for finding in group:
+                kept[finding.path.split("!")[0]].append(finding)  # "app.jar!settings.xml" is inside app.jar
             continue
+        names = {PurePosixPath(path).name for path in exposed}
         for finding in group:
-            finding.kind = "hygiene"
-            finding.rule = "secret-in-ignored-file"
-            finding.title = f"Secret in {finding.path}, a file that git ignores"
+            if not finding.in_history and finding.path in ignored:
+                finding.in_files = False
+                # A build folder or a second checkout holds copies. Those don't show that the secret is in use.
+                if finding.path in exposed or PurePosixPath(finding.path).name not in names:
+                    finding.ignored_places = [f"{finding.path}:{finding.line}"]
+            leaked.append(finding)
+    reason = "None of what it holds was found in a committed file" if read_history else ""
+    return leaked + [well_kept(path, secrets, reason) for path, secrets in kept.items()]
 
 
 def check_secrets(project: Path) -> CheckResult:
@@ -100,7 +127,8 @@ def check_secrets(project: Path) -> CheckResult:
             outcome.complete = False
             outcome.not_checked.append(f"{description}: {problem}")
 
-    set_apart_well_kept(project, outcome.findings)
-    if outcome.complete and not is_shallow:
+    everything = outcome.complete and not is_shallow
+    outcome.findings = set_apart_well_kept(project, outcome.findings, read_history=everything)
+    if everything:
         outcome.checked.add("betterleaks")
     return outcome

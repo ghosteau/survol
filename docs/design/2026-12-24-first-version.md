@@ -83,7 +83,8 @@ Next: /survol:vulgarize SV-3f2a  or  /survol:patch SV-3f2a
 
 - Claude starts from the scanner's own severity, then looks at how the project uses the code: is it reachable, is it exposed to strangers, does it only run on your machine.
 - If Claude ranks something lower than the scanner did, the row shows both ratings and the evidence. If there is no evidence, it keeps the scanner's level.
-- Nothing is hidden. Low findings can be collapsed into a count, with the full list in the report.
+- The script ranks leaked secrets itself, by where they are, and Claude can't change that. A secret stays urgent if it has the format of a provider's key, if an ignored file such as `.env` still uses the same value, or if any of its places isn't a test, an example or documentation. In examples and documentation it is mild, in tests low. Claude must not read a secret, so it has nothing to add, and asking it to judge one makes it open the file. Only you can change these tiers, because only you know whether a value was changed or was ever real **(my call)**.
+- Nothing is hidden. Low findings can be collapsed into a count, and a table stops after 40 rows and counts the rest, with the full list in the report. Longer output gets cut off before Claude sees the end of it.
 - If you disagree with a tier, say so. Your choice is saved with the finding and kept in later scans, marked as yours **(my call)**.
 
 `/survol:recommend recheck SV-3f2a` re-runs only the check behind one finding. `patch` calls this instead of having its own copy of the scan script. It says "gone" only when the scanner read the same place again. If the file was moved, deleted or skipped, it says that it couldn't check.
@@ -164,7 +165,7 @@ The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin, Scala, Solidity an
 | Anthropic | Code Claude reads, and the findings | Same as any Claude session |
 | Key providers | Nothing | Betterleaks can test whether a leaked key works. Survol switches that off explicitly |
 
-Claude works from the masked list and does not open `.env` files or the lines that hold a secret.
+Claude works from the masked list and does not open `.env` files or the lines that hold a secret. If a title or a reason repeats a leaked value all the same, the script refuses it.
 
 ### Where results are kept
 
@@ -172,7 +173,7 @@ In a `.survol/` folder in the scanned project: `findings.json` for the skills an
 
 Each finding has: ID, tier, scanner's severity, reason, tool, rule or CVE, file and line (or notebook cell), and package with fixed version where relevant. IDs are derived from the finding itself, so the same problem keeps its ID between scans. Tiers you set yourself are in `choices.json`, so they survive a scan in which a scanner was missing.
 
-One finding is one thing to fix. All the known vulnerabilities of one package in one file are a single finding, because one update fixes them. So are several sightings of the same leaked key, and several rules that describe the same mistake on the same line.
+One finding is one thing to fix. All the known vulnerabilities of one package in one file are a single finding, because one update fixes them. So are several sightings of the same leaked key, and several rules that describe the same mistake on the same line. All the secrets in one file that git ignores are one finding too, because a log can hold hundreds.
 
 ## The repo
 

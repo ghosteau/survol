@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import tempfile
 import unicodedata
 from collections import Counter
@@ -22,6 +23,12 @@ SEVERITY_TIERS = {
     "medium": "mild", "moderate": "mild", "warning": "mild",
     "low": "low", "info": "low", "note": "low",
 }
+
+# A password in a path with one of these words is often made up.
+TEST_WORDS = {"test", "tests", "testing", "testdata", "e2e", "spec", "specs", "fixture", "fixtures", "mock", "mocks"}
+EXAMPLE_WORDS = {"example", "examples", "sample", "samples", "doc", "docs", "documentation", "readme", "md", "rst"}
+PATH_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
+SHORTEST_SECRET = 4
 
 
 class ResultsFolderError(Exception):
@@ -46,9 +53,11 @@ class Finding:
     vulnerabilities: list[dict] = field(default_factory=list)  # ids, summary, severity, fixed_version
     indirect: bool = False  # a dependency that another package brought in
     environment: str = ""  # the installed packages it was found in, instead of a file
-    in_files: bool = True
+    in_files: bool = True  # for a secret: in a file that git doesn't ignore
     in_history: bool = False
     other_places: list[str] = field(default_factory=list)
+    history: list[dict] = field(default_factory=list)  # path, line, commit, date: the oldest commit for each path
+    ignored_places: list[str] = field(default_factory=list)  # git ignores these files, and they use the same secret
     id: str = ""
     start_tier: str = ""
     tier: str = ""
@@ -141,15 +150,31 @@ def join_vulnerabilities(first: list[dict], second: list[dict]) -> list[dict]:
     return joined
 
 
+def is_generic(finding: Finding) -> bool:
+    """Was this secret recognised by the words around it, and not by a provider's own format?"""
+    return finding.rule.startswith("generic-")
+
+
+def join_places(first: Finding, second: Finding) -> None:
+    """Show where a secret leaks now, or else where it leaked, or else the ignored file that holds it."""
+    def rank(finding: Finding) -> int:
+        return 0 if finding.in_files else 1 if finding.in_history else 2
+
+    files = [path for f in (first, second) if f.in_files for path in (f.path, *f.other_places)]
+    if rank(second) < rank(first):
+        first.path, first.line = second.path, second.line
+    first.other_places = [path for path in dict.fromkeys(files) if path != first.path]
+    known = {sighting["path"] for sighting in first.history}
+    first.history += [sighting for sighting in second.history if sighting["path"] not in known]
+    first.ignored_places += [place for place in second.ignored_places if place not in first.ignored_places]
+    if is_generic(first) and not is_generic(second):
+        first.rule, first.title = second.rule, second.title
+
+
 def join(first: Finding, second: Finding) -> None:
     """Fold a second sighting of the same problem into the first."""
     if first.kind == "secret":
-        # Show where the secret is now rather than where it used to be.
-        if second.in_files and not first.in_files:
-            first.path, second.path = second.path, first.path
-            first.line, second.line = second.line, first.line
-        if second.path != first.path and second.path not in first.other_places:
-            first.other_places.append(second.path)
+        join_places(first, second)
     first.in_files = first.in_files or second.in_files
     first.in_history = first.in_history or second.in_history
     first.severity = worst(first.kind, [first.severity, second.severity])
@@ -180,12 +205,62 @@ def merge(findings: list[Finding]) -> list[Finding]:
         if finding.kind == "dependency":
             finding.title = package_title(finding)
         finding.start_tier = finding.tier = starting_tier(finding.kind, finding.severity)
-    return by_tier(sorted(known.values(), key=lambda f: (f.path, f.line or 0, f.id)))
+    return by_tier(sorted(known.values(), key=lambda f: (not f.ignored_places, f.path, f.line or 0, f.id)))
 
 
 def has_full_fix(finding: Finding) -> bool:
     """Does the fixed version solve every one of its vulnerabilities?"""
     return bool(finding.fixed_version) and all(hole["fixed_version"] for hole in finding.vulnerabilities)
+
+
+def words_of(path: str) -> set[str]:
+    return {word.lower() for word in PATH_WORD.findall(path)}
+
+
+def looks_made_up(path: str) -> bool:
+    return bool((TEST_WORDS | EXAMPLE_WORDS) & words_of(path))
+
+
+def rank_secrets(findings: list[Finding]) -> None:
+    """Rank leaked secrets by where they are, so that nobody has to read one to judge it."""
+    for finding in findings:
+        if finding.kind != "secret":
+            continue
+        paths = [finding.path, *finding.other_places, *(sighting["path"] for sighting in finding.history)]
+        what = "password" if "password" in finding.rule else "key"
+        if finding.ignored_places or not is_generic(finding) or not all(map(looks_made_up, paths)):
+            exact = "" if is_generic(finding) else f" ({finding.rule})"
+            finding.plain_title = f"Leaked {what}{exact}{' that is still in use' if finding.ignored_places else ''}"
+            finding.reason = ("It was committed, and git keeps every version of a file" if finding.in_history
+                              else "It is in a file that git doesn't ignore")
+            if finding.ignored_places:
+                finding.reason += f". {', '.join(finding.ignored_places)} still uses it"
+        elif all(TEST_WORDS & words_of(path) for path in paths):
+            finding.tier, finding.plain_title = "low", f"{what.capitalize()} written in a test"
+            finding.reason = "Only tests hold it, so it is probably made up. Judged by the place, without reading it"
+        else:
+            finding.tier, finding.plain_title = "mild", f"{what.capitalize()} written in an example or documentation"
+            finding.reason = ("Probably made up, but check that it was never real. "
+                              "Judged by the place, without reading it")
+        if finding.tool.startswith("GitHub"):
+            finding.plain_title = ""  # its own title names the provider
+
+
+def repeats_a_secret(text: str, findings: list[Finding]) -> bool:
+    """Does this text hold the value of a leaked secret? Compares hashes, because the values aren't kept."""
+    leaked = tuple(finding.id.removeprefix("SV-") for finding in findings if finding.kind == "secret")
+    if not leaked:
+        return False
+    candidates = set()
+    for word in text.split():
+        starts = [0, *(match.end() for match in re.finditer(r"[\"'`(<\[{=:,;@]", word))]
+        ends = [len(word), *(match.start() for match in re.finditer(r"[\"'`)>\]},;.:@!?]", word))]
+        candidates |= {word[start:end] for start in starts for end in ends if end - start >= SHORTEST_SECRET}
+    for candidate in candidates:
+        key = hashlib.sha256(candidate.encode(errors="surrogatepass")).hexdigest()  # what betterleaks reports
+        if fingerprint(Finding("secret", "", "", "", key, "")).startswith(leaked):
+            return True
+    return False
 
 
 def by_tier(findings: list[Finding]) -> list[Finding]:

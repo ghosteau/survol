@@ -44,6 +44,44 @@ class RenderTableTest(unittest.TestCase):
         self.assertIn("9 low", table)
         self.assertIn("more low", table)
 
+    def test_low_findings_are_counted_whoever_ranked_them(self):
+        lows = [finding(id=f"SV-{n:06}", tier="low", start_tier="low", reason="r", tier_set_by="claude")
+                for n in range(600)]
+        table = render_table([finding(), *lows], ["Java: no rules"])
+        self.assertLess(len(rows(table)), 10)
+        self.assertIn("600 low", table)
+        self.assertNotIn("higher", table)
+        self.assertIn("Java: no rules", table)
+
+    def test_a_tier_of_yours_keeps_its_row(self):
+        lows = [finding(id=f"SV-{n:06}", tier="low", start_tier="low", tier_set_by="you") for n in range(9)]
+        self.assertEqual(len(rows(render_table(lows, []))), 9)
+
+    def test_long_table_stays_short_enough_to_be_read_whole(self):
+        many = [finding(id=f"SV-{n:06}", tier=tier, start_tier=start, reason="r" * 200) for n, (tier, start) in
+                enumerate([("urgent", "urgent")] * 30 + [("mild", "mild")] * 300 + [("low", "urgent")] * 50)]
+        table = render_table(many, ["Java: no rules"])
+        self.assertLess(len(table), 30_000, "Claude Code cuts off longer output")
+        self.assertEqual(sum("| Urgent |" in line for line in rows(table)), 30)
+        self.assertIn("And 290 more mild, 50 more low, listed in .survol/report.md", table)
+        self.assertIn("The scanner rated 50 of these higher", table)
+        self.assertIn("Java: no rules", table)
+
+    def test_secrets_that_survol_lowered_for_the_same_reason_share_a_row(self):
+        def password(number, **changes):
+            return finding(**{**dict(kind="secret", id=f"SV-{number:06}", path=f"tests/t{number}.py", tier="low",
+                                     plain_title="Password written in a test", reason="Only tests hold it"), **changes})
+        mine = password(90, tier_set_by="you", reason="Fake")
+        other = password(91, tier="mild", plain_title="Password written in an example", reason="Only examples hold it")
+        urgent = [password(n, tier="urgent", plain_title="Leaked password", reason="Committed") for n in (92, 93)]
+        table = render_table([*urgent, other, *(password(n) for n in range(10)), mine], [])
+        self.assertEqual(len(rows(table)), 5)
+        [shared] = [line for line in rows(table) if "SV-000001" in line]
+        self.assertIn("and 7 more", shared)
+        self.assertIn("tests/t0.py:3, tests/t1.py:3", shared)
+        self.assertIn("11 low", table)
+        self.assertNotIn("listed in", table, "every finding is counted in a row")
+
     def test_lowered_findings_are_never_collapsed(self):
         lowered = [finding(id=f"SV-{n:06}", tier="low", reason="r", tier_set_by="claude") for n in range(9)]
         self.assertEqual(len(rows(render_table(lowered, []))), 9)
@@ -76,6 +114,14 @@ class WriteReportTest(support.ProjectTest):
         for words in ("SV-000008", "CVE-2024-1", "2.0", "9.8", "Java: no rules", "b/requirements.txt"):
             self.assertIn(words, text)
         self.assertNotIn("<b>", text)
+
+    def test_report_shows_every_place_of_a_secret(self):
+        old = [{"path": path, "line": 4, "commit": "1a2b3c4", "date": "2026-01-02"} for path in ("old.py", "older.py")]
+        write_report(self.project, [finding(kind="secret", path="old.py", in_files=False, in_history=True,
+                                            history=old, ignored_places=[".env:6"])], [])
+        text = (self.project / ".survol/report.md").read_text(encoding="utf-8")
+        for words in ("git history (old.py:4, commit 1a2b3c4 of 2026-01-02)", "older.py:4", "Still used in: .env:6"):
+            self.assertIn(words, text)
 
     def test_report_says_when_a_fix_leaves_something_open(self):
         holes = [{"ids": [i], "summary": "", "severity": "9.8", "fixed_version": fix}

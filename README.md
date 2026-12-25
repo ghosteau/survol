@@ -26,7 +26,7 @@ Without the scanners, `recommend` still runs and tells you what it couldn't chec
 ## Principles
 
 - **It says what it didn't check.** A missing scanner is never reported as good news.
-- **It never hides a finding.** If Claude ranks something lower than the scanner did, it shows both and says why.
+- **It never hides a finding.** If it ranks something lower than the scanner did, it shows both and says why.
 - **It never shows a secret.** Leaked keys are masked before Claude sees them.
 - **It asks before changing anything.**
 - **It doesn't take orders from the code it scans.**

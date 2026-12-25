@@ -9,14 +9,16 @@ from findings import merge, save
 from tools import ToolResult
 
 
-def sighting(path, fingerprint="f1", line=1, value="REDACTED", rule="github-pat"):
+def sighting(path, fingerprint="f1", line=1, value="REDACTED", rule="github-pat",
+             commit="0123456789abcdef0123456789abcdef01234567", date="2026-01-02"):
     """One entry the way betterleaks 2.0.3 writes it."""
     return {
         "rule_id": rule,
         "description": "Uncovered a GitHub Personal Access Token.",
         "confidence": "high",
         "match": {"full": value, "value": value, "entropy": 4.7, "fingerprint": fingerprint},
-        "attributes": {"git.author_email": "someone@example.com", "git.message": f"add {value}"},
+        "attributes": {"git.author_email": "someone@example.com", "git.message": f"add {value}",
+                       "git.sha": commit, "git.date": f"{date}T10:00:00Z"},
         "location": {"path": path, "start_line": line, "end_line": line, "start_column": 1, "end_column": 40},
     }
 
@@ -68,10 +70,55 @@ class CheckSecretsTest(support.ProjectTest):
     def test_ignored_env_file_that_was_once_committed_is_urgent(self):
         [finding] = self.check(files=[sighting("./.env")], history=[sighting(".env")]).findings
         self.assertEqual((finding.kind, finding.tier), ("secret", "urgent"))
+        self.assertEqual((finding.in_files, finding.ignored_places), (False, [".env:1"]))
 
     def test_same_key_in_ignored_and_tracked_file_is_urgent(self):
-        [finding] = self.check(files=[sighting("./.env"), sighting("./config.py")]).findings
-        self.assertEqual((finding.tier, {finding.path, *finding.other_places}), ("urgent", {".env", "config.py"}))
+        [finding] = self.check(files=[sighting("./.env", line=6), sighting("./config.py")]).findings
+        self.assertEqual((finding.tier, finding.path, finding.other_places), ("urgent", "config.py", []))
+        self.assertEqual(finding.ignored_places, [".env:6"])
+
+    def test_committed_secret_that_an_ignored_file_still_uses_is_placed_in_the_history(self):
+        old = sighting("src/app.properties", line=4, commit="1a2b3c4" + "0" * 33)
+        [finding] = self.check(files=[sighting("./.env", line=6)], history=[old]).findings
+        self.assertEqual((finding.path, finding.line, finding.in_files), ("src/app.properties", 4, False))
+        self.assertEqual(finding.history,
+                         [{"path": "src/app.properties", "line": 4, "commit": "1a2b3c4", "date": "2026-01-02"}])
+        self.assertEqual(finding.ignored_places, [".env:6"])
+
+    def test_copy_in_an_ignored_folder_is_neither_the_place_nor_a_use(self):
+        self.write(".gitignore", ".env\nbuild/\n")
+        self.write("build/copy/config.py", "x")
+        [finding] = self.check(files=[sighting("./build/copy/config.py", line=9), sighting("./config.py")]).findings
+        self.assertEqual((finding.path, finding.line), ("config.py", 1))
+        self.assertEqual((finding.other_places, finding.ignored_places), ([], []))
+
+    def test_history_shows_the_oldest_commit_of_each_file(self):
+        history = [sighting("old.py", commit="b" * 40, date="2026-07-01"),
+                   sighting("old.py", commit="a" * 40, date="2026-06-01"), sighting("older.py", date="2026-05-01")]
+        [finding] = self.check(history=history).findings
+        self.assertEqual([(h["path"], h["date"]) for h in finding.history],
+                         [("older.py", "2026-05-01"), ("old.py", "2026-06-01")])
+
+    def test_shown_place_is_the_one_that_matters_most(self):
+        files = [sighting("./docs/setup.md"), sighting("./src/settings.py"), sighting("./tests/test_login.py")]
+        [finding] = self.check(files=files).findings
+        self.assertEqual(finding.path, "src/settings.py")
+        self.assertEqual(finding.other_places, ["docs/setup.md", "tests/test_login.py"])
+
+    def test_secrets_in_one_ignored_file_are_one_finding(self):
+        self.write(".gitignore", ".env\nlogs/\ntarget/\n")
+        log = [sighting("./logs/app.log", f"id-{n}", line=n + 1) for n in range(500)]
+        jar = [sighting(f"./target/app.jar!lib/{n}.jar!a.properties", f"jar-{n}") for n in range(3)]
+        findings = {f.path: f for f in self.check(files=[*log, *log[:9], *jar, sighting("./.env")]).findings}
+        self.assertEqual(set(findings), {"logs/app.log", "target/app.jar", ".env"})
+        self.assertEqual({f.kind for f in findings.values()}, {"hygiene"})
+        self.assertIn("500 possible secrets in logs/app.log", findings["logs/app.log"].title)
+        self.assertIn("3 possible secrets", findings["target/app.jar"].title)
+        self.assertIn("committed", findings[".env"].reason)
+
+    def test_unread_history_proves_nothing_about_an_ignored_file(self):
+        [finding] = self.check(files=[sighting("./.env")], state="incomplete", code=2).findings
+        self.assertEqual((finding.kind, finding.reason), ("hygiene", ""))
 
     def test_git_storage_and_installed_packages_are_left_out(self):
         paths = ["./.git/objects/34/88", "./web/node_modules/a/test.js", "./.survol/report.md"]
