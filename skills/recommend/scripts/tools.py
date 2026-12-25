@@ -90,3 +90,14 @@ def run_tool(args: list[str], project: Path, timeout: float = DEFAULT_TIMEOUT) -
         process.communicate()
         return ToolResult("timed_out")
     return ToolResult("ok", process.returncode, stdout, stderr)
+
+
+def why_failed(name: str, result: ToolResult, good_codes: tuple[int, ...]) -> str | None:
+    """Say in plain words why a tool gave no usable answer, or None if it did."""
+    if result.status == "missing":
+        return f"{name} isn't installed"
+    if result.status == "timed_out":
+        return f"{name} took too long and was stopped"
+    if result.code not in good_codes:
+        return f"{name} stopped with an error (exit code {result.code})"
+    return None

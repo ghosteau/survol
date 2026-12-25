@@ -40,6 +40,7 @@ class Finding:
     version: str = ""
     fixed_version: str = ""
     vulnerabilities: list[dict] = field(default_factory=list)  # ids, summary, severity, fixed_version
+    indirect: bool = False  # a dependency that another package brought in
     in_history: bool = False
     other_places: list[str] = field(default_factory=list)
     id: str = ""
@@ -88,6 +89,13 @@ def worst(kind: str, severities: list[str]) -> str:
     return min(severities, key=lambda severity: TIERS.index(starting_tier(kind, severity)))
 
 
+def package_title(finding: Finding) -> str:
+    count = len(finding.vulnerabilities)
+    holes = "1 known vulnerability" if count == 1 else f"{count} known vulnerabilities"
+    origin = " (brought in by another package)" if finding.indirect else ""
+    return f"{finding.package} {finding.version}{origin} has {holes}"
+
+
 def join_vulnerabilities(first: list[dict], second: list[dict]) -> list[dict]:
     joined = [dict(hole) for hole in first]
     for hole in second:
@@ -130,6 +138,8 @@ def merge(findings: list[Finding]) -> list[Finding]:
         else:
             known[finding.id] = finding
     for finding in known.values():
+        if finding.kind == "dependency":
+            finding.title = package_title(finding)
         finding.start_tier = finding.tier = starting_tier(finding.kind, finding.severity)
     return in_order(known.values())
 

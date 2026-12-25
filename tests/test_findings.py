@@ -49,7 +49,7 @@ class FindingIdTest(unittest.TestCase):
         self.assertEqual(len(ids), 4)
 
     def test_a_moved_secret_keeps_its_id(self):
-        self.assertEqual(finding_id(secret()), finding_id(secret(path="settings.py", rule="generic")))
+        self.assertEqual(finding_id(secret()), finding_id(secret(path="settings.py", line=7, rule="generic")))
 
 
 class StartingTierTest(unittest.TestCase):
