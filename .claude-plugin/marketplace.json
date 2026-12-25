@@ -1,0 +1,18 @@
+{
+  "name": "ghosteau",
+  "owner": {
+    "name": "ghosteau",
+    "url": "https://github.com/ghosteau"
+  },
+  "description": "Survol, a security overview for your code projects, as an installable Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "survol",
+      "source": "./",
+      "version": "0.0.1",
+      "description": "Flies over your code project, ranks its security problems, explains them in plain language and helps you fix them.",
+      "category": "security",
+      "keywords": ["security", "vulnerabilities", "secrets", "dependencies"]
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+# Survol
+
+*Survol* is French for "flying over". It is a [Claude Code](https://code.claude.com/docs/en/overview) plugin that looks over a code project, tells you what is unsafe and how much it matters to you, and helps you fix it.
+
+> [!NOTE]
+> Survol is being built. There is nothing to install yet. The first usable version will be 0.1.0.
+
+## Why
+
+Security scanners are good at finding problems. They are less good at telling you which of 40 warnings matters, explaining it in normal language, or walking you through the fix. Survol does that part, for people who write real software but aren't security specialists.
+
+## Planned for 0.1.0
+
+| Skill | What it will do |
+|---|---|
+| `/survol:recommend` | Scan a project and rank the problems as urgent, mild or low, with a reason for each |
+| `/survol:vulgarize` | Explain a finding or a security term in plain language |
+| `/survol:patch` | Fix one finding, after your yes, and prove that the fix worked |
+
+Later skills are in the [roadmap](ROADMAP.md).
+
+## Principles
+
+- **It says what it didn't check.** A missing scanner is never reported as good news.
+- **It never hides a finding.** If Claude ranks something lower than the scanner did, it shows both and says why.
+- **It never shows a secret.** Leaked keys are masked before Claude sees them.
+- **It asks before changing anything.**
+- **It doesn't take orders from the code it scans.**
+
+## How it works
+
+Survol runs established free scanners ([osv-scanner](https://github.com/google/osv-scanner), [betterleaks](https://github.com/betterleaks/betterleaks) and [semgrep](https://github.com/semgrep/semgrep)) and adds GitHub's own alerts where they are on. Claude then judges the results in the context of your project.
+
+The full reasoning is in the [design](docs/design/2026-12-24-first-version.md), and the [plan](docs/plans/2026-12-24-first-version.md) says how it gets built.
+
+## Working on Survol
+
+You need Python 3.10 or later, and no other packages.
+
+```bash
+python scripts/check_skills.py
+python -m unittest discover -s tests -v
+claude plugin validate . --strict
+```
+
+The rules for changes are in [AGENTS.md](AGENTS.md).
+
+## Credits
+
+Inspired by [claude-red](https://github.com/SnailSploit/claude-red) for the idea, and by [Matt Pocock's skills](https://github.com/mattpocock/skills) for the way skills are written and organised.
+
+## Licence
+
+[MIT](LICENSE)

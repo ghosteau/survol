@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Survol's own results, when it is run on this repo
+.survol/
+
+# Secrets and editor files
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store
