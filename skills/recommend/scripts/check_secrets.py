@@ -28,7 +28,7 @@ def read_betterleaks(report: dict, in_history: bool) -> list[Finding]:
             kind="secret", title=f"Leaked secret ({rule})", tool="betterleaks", rule=rule,
             key=entry["match"].get("fingerprint") or f"{rule} {path}",
             severity=entry.get("confidence", ""), path=path, line=location.get("start_line"),
-            in_history=in_history,
+            in_history=in_history, in_files=not in_history,
         ))
     return findings
 

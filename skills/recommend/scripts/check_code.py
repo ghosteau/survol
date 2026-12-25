@@ -9,21 +9,23 @@ from collections import Counter
 from pathlib import Path
 
 from files import project_files, read_text, relative
-from findings import CheckResult, Finding, tidy_path
+from findings import CheckResult, Finding, tidy_path, worst
 from notebooks import CellMap, NotebookError, extract_notebook
+from suppressions import some_of
 from tools import run_tool, why_failed
 
 OWN_RULES = Path(__file__).resolve().parents[1] / "rules" / "ml.yaml"
 
-# Which online rules cover which files.
-RULES_FOR = {
+# semgrep's general rules, and the extra ones it has for some files.
+GENERAL_RULES = "p/default"
+EXTRA_RULES = {
     ".py": "p/python",
     ".js": "p/javascript", ".jsx": "p/javascript", ".mjs": "p/javascript", ".cjs": "p/javascript",
     ".ts": "p/typescript", ".tsx": "p/typescript",
 }
-WITHOUT_RULES = {
-    ".java": "Java", ".kt": "Kotlin", ".scala": "Scala", ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++",
-    ".hpp": "C++", ".cs": "C#", ".go": "Go", ".rs": "Rust", ".rb": "Ruby", ".php": "PHP", ".swift": "Swift",
+COVERED = {*EXTRA_RULES, ".java", ".go", ".rb", ".php", ".cs", ".kt", ".scala"}
+BARELY_COVERED = {
+    ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".hpp": "C++", ".rs": "Rust", ".swift": "Swift",
     ".sh": "Shell", ".ps1": "PowerShell", ".r": "R", ".jl": "Julia", ".lua": "Lua", ".lean": "Lean",
     ".sql": "SQL",
 }
@@ -31,11 +33,6 @@ WITHOUT_RULES = {
 
 def count(number: int, word: str) -> str:
     return f"{number} {word}" if number == 1 else f"{number} {word}s"
-
-
-def some_of(paths: list[str], shown: int = 3) -> str:
-    rest = len(paths) - shown
-    return ", ".join(paths[:shown]) + (f" and {rest} more" if rest > 0 else "")
 
 
 def is_valid_python(file: Path) -> bool:
@@ -48,14 +45,37 @@ def is_valid_python(file: Path) -> bool:
     return True
 
 
-def describe(rule: str, metadata: dict) -> tuple[str, str]:
-    """A rule's short name and a title, built only from text that ships with the rule."""
-    if "title" in metadata:  # one of Survol's own; semgrep puts its folder in front of the name
-        return rule.rsplit(".", 1)[-1], metadata["title"]
+def is_wanted(match: dict) -> bool:
+    """Leave out rules that aren't about security, and secrets, which have their own check."""
+    category = match["extra"].get("metadata", {}).get("category", "security")
+    return category == "security" and not match["check_id"].startswith("generic.secrets.")
+
+
+def describe(rule: str, metadata: dict) -> tuple[str, str, str]:
+    """A rule's name, title and weakness, built only from text that ships with the rule."""
     weakness = metadata.get("cwe") or ""
     number = re.match(r"CWE-\d+", weakness[0] if isinstance(weakness, list) else weakness)
-    name = rule.rsplit(".", 1)[-1].replace("-", " ").replace("_", " ").capitalize()
-    return rule, f"{name} ({number.group()})" if number else name
+    weakness = number.group() if number else ""
+    short_name = rule.rsplit(".", 1)[-1]
+    if "title" in metadata:  # one of Survol's own; semgrep puts its folder in front of the name
+        return short_name, metadata["title"], weakness
+    title = short_name.replace("-", " ").replace("_", " ").capitalize()
+    return rule, f"{title} ({weakness})" if weakness else title, weakness
+
+
+def join_same_weakness(findings: list[Finding]) -> list[Finding]:
+    """Several rules often describe one mistake. Keep one finding per weakness and line."""
+    groups: dict[tuple, list[Finding]] = {}
+    for number, finding in enumerate(findings):
+        groups.setdefault((finding.path, finding.cell, finding.line, finding.weakness or number), []).append(finding)
+    joined = []
+    for group in groups.values():
+        severity = worst("code", [finding.severity for finding in group])
+        # Survol's own rules have no dots in their name, and the clearest title.
+        best = min(group, key=lambda f: ("." in f.rule, f.severity != severity, f.rule))
+        best.severity = severity
+        joined.append(best)
+    return joined
 
 
 def read_semgrep(report: dict, project: Path, cells: Path, notebooks: dict[str, tuple[str, CellMap]]) -> list[Finding]:
@@ -63,7 +83,7 @@ def read_semgrep(report: dict, project: Path, cells: Path, notebooks: dict[str, 
     findings = []
     seen = Counter()
     lines: dict[Path, list[str]] = {}
-    for match in report.get("results", []):
+    for match in filter(is_wanted, report.get("results", [])):
         file = project / tidy_path(match["path"])
         line, cell = match["start"]["line"], None
         # semgrep hides the line itself without a login. It is only used to build the ID.
@@ -77,21 +97,22 @@ def read_semgrep(report: dict, project: Path, cells: Path, notebooks: dict[str, 
             path = relative(file, project)
         if path is None:
             continue
-        rule, title = describe(match["check_id"], match["extra"].get("metadata", {}))
+        rule, title, weakness = describe(match["check_id"], match["extra"].get("metadata", {}))
         seen[rule, path, text] += 1
         findings.append(Finding(
             kind="code", title=title, tool="semgrep", rule=rule, key=f"{text}#{seen[rule, path, text]}",
             severity=match["extra"]["severity"], path=path, line=line, cell=cell,
+            weakness=weakness,
         ))
-    return findings
+    return join_same_weakness(findings)
 
 
-def languages_without_rules(files: list[Path]) -> list[str]:
-    counts = Counter(WITHOUT_RULES[file.suffix.lower()] for file in files if file.suffix.lower() in WITHOUT_RULES)
+def barely_covered_languages(files: list[Path]) -> list[str]:
+    counts = Counter(BARELY_COVERED[file.suffix.lower()] for file in files if file.suffix.lower() in BARELY_COVERED)
     if not counts:
         return []
     names = ", ".join(f"{language} ({count(n, 'file')})" for language, n in counts.most_common())
-    return [f"Risky code in {names}: Survol has no rules for it yet"]
+    return [f"Risky code in {names}: there are few or no rules for it"]
 
 
 def run_semgrep(project: Path, rules: list[str], targets: list[str]) -> tuple[dict, str | None]:
@@ -107,8 +128,8 @@ def run_semgrep(project: Path, rules: list[str], targets: list[str]) -> tuple[di
 def check_code(project: Path) -> CheckResult:
     project = project.resolve()
     files = list(project_files(project))
-    code = {relative(file, project): file for file in files if file.suffix.lower() in RULES_FOR}
-    outcome = CheckResult(not_checked=languages_without_rules(files))
+    code = {relative(file, project): file for file in files if file.suffix.lower() in COVERED}
+    outcome = CheckResult(not_checked=barely_covered_languages(files))
 
     with tempfile.TemporaryDirectory(prefix="survol-") as folder:
         cells = Path(folder).resolve()
@@ -126,11 +147,9 @@ def check_code(project: Path) -> CheckResult:
                 outcome.not_checked.append(
                     f"Risky code in {path}: {count(cell_map.left_out, 'cell')} in another language"
                 )
-        if not code and not notebooks:
-            return outcome
-
-        online = sorted({RULES_FOR[f.suffix.lower()] for f in code.values()} | ({"p/python"} if notebooks else set()))
-        targets = [*(["."] if code else []), *([str(cells)] if notebooks else [])]
+        extra = {EXTRA_RULES[f.suffix.lower()] for f in code.values() if f.suffix.lower() in EXTRA_RULES}
+        online = [GENERAL_RULES, *sorted(extra | ({"p/python"} if notebooks else set()))]
+        targets = [".", *([str(cells)] if notebooks else [])]
         report, problem = run_semgrep(project, [str(OWN_RULES), *online], targets)
         if problem and "exit code" in problem:
             report, problem = run_semgrep(project, [str(OWN_RULES)], targets)

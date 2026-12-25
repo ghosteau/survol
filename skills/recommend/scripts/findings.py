@@ -14,6 +14,7 @@ from versions import highest
 TIERS = ("urgent", "mild", "low")
 RESULTS_FOLDER = ".survol"
 RESULTS_FILE = "findings.json"
+CHOICES_FILE = "choices.json"
 
 SEVERITY_TIERS = {
     "malicious": "urgent", "critical": "urgent", "high": "urgent", "error": "urgent",
@@ -37,11 +38,13 @@ class Finding:
     path: str = ""  # relative to the project, with "/"
     line: int | None = None
     cell: int | None = None
+    weakness: str = ""  # the general kind of mistake, such as CWE-95
     package: str = ""
     version: str = ""
     fixed_version: str = ""
     vulnerabilities: list[dict] = field(default_factory=list)  # ids, summary, severity, fixed_version
     indirect: bool = False  # a dependency that another package brought in
+    in_files: bool = True
     in_history: bool = False
     other_places: list[str] = field(default_factory=list)
     id: str = ""
@@ -114,11 +117,12 @@ def join(first: Finding, second: Finding) -> None:
     """Fold a second sighting of the same problem into the first."""
     if first.kind == "secret":
         # Show where the secret is now rather than where it used to be.
-        if first.in_history and not second.in_history:
+        if second.in_files and not first.in_files:
             first.path, second.path = second.path, first.path
             first.line, second.line = second.line, first.line
         if second.path != first.path and second.path not in first.other_places:
             first.other_places.append(second.path)
+    first.in_files = first.in_files or second.in_files
     first.in_history = first.in_history or second.in_history
     first.severity = worst(first.kind, [first.severity, second.severity])
     first.vulnerabilities = join_vulnerabilities(first.vulnerabilities, second.vulnerabilities)
@@ -175,19 +179,27 @@ def save(project: Path, findings: list[Finding], not_checked: list[str]) -> None
     write_result(project, RESULTS_FILE, json.dumps(content, indent=2, ensure_ascii=False) + "\n")
 
 
-def load(project: Path) -> tuple[list[Finding], list[str]] | None:
-    """Read saved results, or None if there are none that can be trusted."""
-    folder = results_folder(project)
-    file = folder / RESULTS_FILE
+def read_result(project: Path, name: str) -> dict | None:
+    """Read one file from the results folder, or None if it can't be trusted."""
+    file = results_folder(project) / name
     if file.resolve() != file or not file.is_file():
         return None
     # Results that came with the project could have been written to hide something.
     tracked = run_tool(["git", "ls-files", "--", RESULTS_FOLDER], project)
     if tracked.stdout.strip():
         return None
-    names = {f.name for f in fields(Finding)}
     try:
         content = json.loads(file.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    return content if isinstance(content, dict) else None
+
+
+def load(project: Path) -> tuple[list[Finding], list[str]] | None:
+    """Read saved results, or None if there are none that can be used."""
+    names = {f.name for f in fields(Finding)}
+    try:
+        content = read_result(project, RESULTS_FILE) or {}
         findings = [
             Finding(**{k: v for k, v in entry.items() if k in names}, key="")
             for entry in content["findings"]
@@ -195,5 +207,24 @@ def load(project: Path) -> tuple[list[Finding], list[str]] | None:
         if any(finding.tier not in TIERS for finding in findings):
             return None
         return findings, list(content["not_checked"])
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError):
         return None
+
+
+def load_choices(project: Path) -> dict[str, dict]:
+    """The tiers you set yourself, by finding ID."""
+    choices = read_result(project, CHOICES_FILE) or {}
+    return {
+        identifier: choice for identifier, choice in choices.items()
+        if isinstance(choice, dict) and choice.get("tier") in TIERS
+        and isinstance(choice.get("reason"), str) and isinstance(choice.get("vulnerabilities"), list)
+    }
+
+
+def save_choice(project: Path, finding: Finding) -> None:
+    choices = load_choices(project)
+    choices[finding.id] = {
+        "tier": finding.tier, "reason": finding.reason,
+        "vulnerabilities": [i for hole in finding.vulnerabilities for i in hole["ids"]],
+    }
+    write_result(project, CHOICES_FILE, json.dumps(choices, indent=2, ensure_ascii=False) + "\n")

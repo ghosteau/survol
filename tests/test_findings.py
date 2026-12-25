@@ -104,8 +104,10 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(len(findings), 3)
 
     def test_same_secret_in_file_and_history_is_one_finding(self):
-        [finding] = merge([secret(), secret(path="old.py", in_history=True)])
+        [finding] = merge([secret(path="old.py", in_history=True, in_files=False), secret()])
         self.assertTrue(finding.in_history)
+        self.assertTrue(finding.in_files)
+        self.assertNotEqual(finding.path, "old.py")
         self.assertEqual(finding.path, "config.py")
         self.assertEqual(finding.other_places, ["old.py"])
 

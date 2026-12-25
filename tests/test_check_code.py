@@ -84,12 +84,44 @@ class CheckCodeTest(support.ProjectTest):
         found = self.check([match("x.eval", "a.py", 1), match("x.eval", "a.py", 2)]).findings
         self.assertEqual(len({f.id for f in found}), 2)
 
-    def test_java_files_are_listed_as_not_checked(self):
-        self.write("src/A.java", "class A {}")
-        self.write("src/B.java", "class B {}")
-        result = self.check()
-        self.assertEqual(result.not_checked, ["Risky code in Java (2 files): Survol has no rules for it yet"])
-        self.assertEqual(self.commands, [])
+    def test_languages_without_enough_rules_are_not_checked(self):
+        self.write("src/a.rs", "fn main() {}")
+        self.write("src/b.rs", "fn main() {}")
+        self.assertEqual(self.check().not_checked, ["Risky code in Rust (2 files): there are few or no rules for it"])
+
+    def test_general_rules_always_run(self):
+        self.write("Dockerfile", "FROM scratch\n")
+        self.check()
+        self.assertIn("p/default", self.commands[0])
+
+    def test_same_weakness_on_one_line_is_one_finding(self):
+        self.write("a.py", "eval(x)\n")
+        cwe = {"cwe": ["CWE-95: Eval Injection"]}
+        [finding] = self.check([match("x.b-eval", "a.py", 1, severity="WARNING", metadata=cwe),
+                                match("x.a-eval", "a.py", 1, metadata=cwe)]).findings
+        self.assertEqual((finding.rule, finding.tier, finding.weakness), ("x.a-eval", "urgent", "CWE-95"))
+
+    def test_survols_own_words_win_when_rules_agree(self):
+        self.write("a.py", "pickle.load(x)\n")
+        own = {"title": "Pickle data loaded", "cwe": "CWE-502: Untrusted Data"}
+        [finding] = self.check([match("x.avoid-pickle", "a.py", 1, metadata={"cwe": ["CWE-502: Untrusted Data"]}),
+                                match("rules.pickle-load", "a.py", 1, severity="WARNING", metadata=own)]).findings
+        self.assertEqual((finding.title, finding.tier), ("Pickle data loaded", "urgent"))
+
+    def test_different_weaknesses_on_one_line_stay_apart(self):
+        self.write("a.py", "requests.get(url, verify=False)\n")
+        found = self.check([match("x.ssrf", "a.py", 1, metadata={"cwe": ["CWE-918: SSRF"]}),
+                            match("x.cert", "a.py", 1, metadata={"cwe": ["CWE-295: Certificates"]}),
+                            match("x.other", "a.py", 1), match("x.another", "a.py", 1)]).findings
+        self.assertEqual(len(found), 4)
+
+    def test_secrets_are_left_to_the_secrets_check(self):
+        self.write("a.py", "x = 1\n")
+        self.assertEqual(self.check([match("generic.secrets.security.token", "a.py", 1)]).findings, [])
+
+    def test_rules_that_arent_about_security_are_left_out(self):
+        self.write("a.py", "x = 1\n")
+        self.assertEqual(self.check([match("x.slow", "a.py", 1, metadata={"category": "performance"})]).findings, [])
 
     def test_files_semgrep_skips_are_named(self):
         self.write("a.py", "x = 1\n")
