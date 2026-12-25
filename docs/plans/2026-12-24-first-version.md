@@ -62,7 +62,7 @@ Run all tests with `python -m unittest discover -s tests -v`.
 
 **Produces:** `check_skills.find_problems(root: Path) -> list[str]`. An empty list means the repo follows its rules.
 
-- [ ] **Step 1:** Write `tests/test_check_skills.py`. Each test builds a small repo in a temporary folder:
+- [x] **Step 1:** Write `tests/test_check_skills.py`. Each test builds a small repo in a temporary folder:
   - `test_good_repo_has_no_problems`
   - `test_repo_without_skills_is_fine`
   - `test_name_must_match_folder`
@@ -72,13 +72,13 @@ Run all tests with `python -m unittest discover -s tests -v`.
   - `test_skill_file_must_stay_under_500_lines`
   - `test_skill_must_be_linked_from_readme`
   - `test_versions_in_both_manifests_must_match`
-- [ ] **Step 2:** Run them. Expected: fail, because `check_skills` doesn't exist.
-- [ ] **Step 3:** Write `scripts/check_skills.py`. As a command it prints each problem and exits 1, or prints `All skills follow the rules.` and exits 0.
-- [ ] **Step 4:** Run the tests. Expected: pass.
-- [ ] **Step 5:** Write the manifests (plugin `survol`, marketplace `ghosteau`, version `0.0.1`, MIT) and the documents. The README says plainly that nothing is installable yet.
-- [ ] **Step 6:** Write the workflow: tests on Ubuntu and Windows, plus `claude plugin validate . --strict`. Actions pinned to a full commit SHA, `permissions: contents: read`.
-- [ ] **Step 7:** Run `claude plugin validate . --strict`. Expected: passes.
-- [ ] **Step 8:** Commit, create the private repo, push, and confirm the workflow is green.
+- [x] **Step 2:** Run them. Expected: fail, because `check_skills` doesn't exist.
+- [x] **Step 3:** Write `scripts/check_skills.py`. As a command it prints each problem and exits 1, or prints `All skills follow the rules.` and exits 0.
+- [x] **Step 4:** Run the tests. Expected: pass.
+- [x] **Step 5:** Write the manifests (plugin `survol`, marketplace `ghosteau`, version `0.0.1`, MIT) and the documents. The README says plainly that nothing is installable yet.
+- [x] **Step 6:** Write the workflow: tests on Ubuntu and Windows, plus `claude plugin validate . --strict`. Actions pinned to a full commit SHA, `permissions: contents: read`.
+- [x] **Step 7:** Run `claude plugin validate . --strict`. Expected: passes.
+- [x] **Step 8:** Commit, create the private repo, push, and confirm the workflow is green.
 
 ## Task 2: Findings
 
@@ -287,6 +287,7 @@ Decisions:
   - `test_missing_scanner_appears_in_not_checked`
   - `test_rank_refuses_lower_tier_without_reason`
   - `test_rank_cannot_lose_a_finding`
+  - `test_lowered_tier_shows_both_ratings_and_the_reason`
   - `test_your_tier_survives_a_new_scan`
   - `test_recheck_with_missing_scanner_is_not_gone`
   - `test_hostile_file_name_cannot_break_the_table`
@@ -330,6 +331,7 @@ Decisions:
 - It calls the Skill tool with `recommend` and `recheck <id>` before and after the change.
 - For a secret, it asks you to cancel the key first and waits, then moves the code to an environment variable. It says that history still holds the old key.
 - If the proof fails, it says so and offers to undo its own change.
+- With no ID it suggests the most urgent finding. With no saved results it offers to run `recommend` first.
 
 - [ ] **Step 1:** Ask plain Claude to fix one planted problem of each kind. Save what it does without asking.
 - [ ] **Step 2:** Write the skill.
