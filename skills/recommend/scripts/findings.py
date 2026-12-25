@@ -1,0 +1,186 @@
+"""What a finding is, how it is ranked to begin with, and where results are saved."""
+
+import hashlib
+import json
+import os
+import tempfile
+import unicodedata
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from tools import run_tool
+
+TIERS = ("urgent", "mild", "low")
+RESULTS_FOLDER = ".survol"
+RESULTS_FILE = "findings.json"
+
+SEVERITY_TIERS = {
+    "malicious": "urgent", "critical": "urgent", "high": "urgent", "error": "urgent",
+    "medium": "mild", "moderate": "mild", "warning": "mild",
+    "low": "low", "info": "low",
+}
+
+
+class ResultsFolderError(Exception):
+    """The results folder leads somewhere outside the project."""
+
+
+@dataclass
+class Finding:
+    kind: str  # "dependency", "secret", "code" or "hygiene"
+    title: str
+    tool: str
+    rule: str
+    key: str  # what makes it this finding; only ever hashed into the ID, never saved
+    severity: str  # the scanner's own word or score
+    path: str = ""  # relative to the project, with "/"
+    line: int | None = None
+    cell: int | None = None
+    package: str = ""
+    version: str = ""
+    fixed_version: str = ""
+    vulnerabilities: list[dict] = field(default_factory=list)  # ids, summary, severity, fixed_version
+    in_history: bool = False
+    other_places: list[str] = field(default_factory=list)
+    id: str = ""
+    start_tier: str = ""
+    tier: str = ""
+    reason: str = ""
+    tier_set_by: str = "scanner"  # "scanner", "claude" or "you"
+
+
+@dataclass
+class CheckResult:
+    findings: list[Finding] = field(default_factory=list)
+    not_checked: list[str] = field(default_factory=list)
+    complete: bool = True  # False when the scanner didn't run, or not fully
+    unchecked_paths: set[str] = field(default_factory=set)
+    facts: list[str] = field(default_factory=list)  # about the project, useful for ranking
+
+
+def tidy_path(path: str) -> str:
+    return unicodedata.normalize("NFC", path.replace("\\", "/")).removeprefix("./")
+
+
+def finding_id(finding: Finding) -> str:
+    # One leaked key is one problem, wherever it was found and whichever rule found it.
+    if finding.kind == "secret":
+        parts = [finding.kind, finding.key]
+    else:
+        parts = [finding.kind, finding.rule, tidy_path(finding.path), finding.key]
+    return "SV-" + hashlib.sha256("\0".join(parts).encode()).hexdigest()[:6]
+
+
+def starting_tier(kind: str, severity: str) -> str:
+    if kind == "secret":
+        return "urgent"
+    if kind == "hygiene":
+        return "low"
+    try:
+        score = float(severity)
+    except ValueError:
+        # Unknown severities start as mild, so that they aren't buried.
+        return SEVERITY_TIERS.get(severity.lower(), "mild")
+    return "urgent" if score >= 7 else "mild" if score >= 4 else "low"
+
+
+def worst(kind: str, severities: list[str]) -> str:
+    return min(severities, key=lambda severity: TIERS.index(starting_tier(kind, severity)))
+
+
+def join_vulnerabilities(first: list[dict], second: list[dict]) -> list[dict]:
+    joined = [dict(hole) for hole in first]
+    for hole in second:
+        same = next((known for known in joined if set(known["ids"]) & set(hole["ids"])), None)
+        if same is None:
+            joined.append(dict(hole))
+        else:
+            same["ids"] = same["ids"] + [i for i in hole["ids"] if i not in same["ids"]]
+            same["severity"] = worst("dependency", [same["severity"], hole["severity"]])
+    return joined
+
+
+def join(first: Finding, second: Finding) -> None:
+    """Fold a second sighting of the same problem into the first."""
+    if first.kind == "secret":
+        # Show where the secret is now rather than where it used to be.
+        if first.in_history and not second.in_history:
+            first.path, second.path = second.path, first.path
+            first.line, second.line = second.line, first.line
+        if second.path != first.path and second.path not in first.other_places:
+            first.other_places.append(second.path)
+    first.in_history = first.in_history or second.in_history
+    first.severity = worst(first.kind, [first.severity, second.severity])
+    first.vulnerabilities = join_vulnerabilities(first.vulnerabilities, second.vulnerabilities)
+    first.fixed_version = first.fixed_version or second.fixed_version
+    if second.tool not in first.tool.split(", "):
+        first.tool += f", {second.tool}"
+
+
+def merge(findings: list[Finding]) -> list[Finding]:
+    """Join repeats, then give every finding its ID and starting tier."""
+    known: dict[str, Finding] = {}
+    for finding in findings:
+        finding.path = tidy_path(finding.path)
+        if finding.kind == "dependency":
+            finding.key = finding.package.lower()
+        finding.id = finding_id(finding)
+        if finding.id in known:
+            join(known[finding.id], finding)
+        else:
+            known[finding.id] = finding
+    for finding in known.values():
+        finding.start_tier = finding.tier = starting_tier(finding.kind, finding.severity)
+    return in_order(known.values())
+
+
+def in_order(findings) -> list[Finding]:
+    return sorted(findings, key=lambda f: (TIERS.index(f.tier), f.path, f.line or 0, f.id))
+
+
+def results_folder(project: Path) -> Path:
+    return project.resolve() / RESULTS_FOLDER
+
+
+def write_result(project: Path, name: str, text: str) -> Path:
+    """Write one file in the results folder, never through a link to somewhere else."""
+    folder = results_folder(project)
+    folder.mkdir(exist_ok=True)
+    if folder.resolve() != folder:
+        raise ResultsFolderError(f"{RESULTS_FOLDER} leads outside the project, so nothing was saved.")
+    for file_name, content in ((".gitignore", "*\n"), (name, text)):
+        handle, temporary = tempfile.mkstemp(dir=folder)
+        with open(handle, "w", encoding="utf-8", newline="\n") as file:
+            file.write(content)
+        os.replace(temporary, folder / file_name)
+    return folder / name
+
+
+def save(project: Path, findings: list[Finding], not_checked: list[str]) -> None:
+    saved = [{k: v for k, v in asdict(finding).items() if k != "key"} for finding in findings]
+    content = {"format": 1, "findings": saved, "not_checked": not_checked}
+    write_result(project, RESULTS_FILE, json.dumps(content, indent=2, ensure_ascii=False) + "\n")
+
+
+def load(project: Path) -> tuple[list[Finding], list[str]] | None:
+    """Read saved results, or None if there are none that can be trusted."""
+    folder = results_folder(project)
+    file = folder / RESULTS_FILE
+    if file.resolve() != file or not file.is_file():
+        return None
+    # Results that came with the project could have been written to hide something.
+    tracked = run_tool(["git", "ls-files", "--", RESULTS_FOLDER], project)
+    if tracked.stdout.strip():
+        return None
+    names = {f.name for f in fields(Finding)}
+    try:
+        content = json.loads(file.read_text(encoding="utf-8"))
+        findings = [
+            Finding(**{k: v for k, v in entry.items() if k in names}, key="")
+            for entry in content["findings"]
+        ]
+        if any(finding.tier not in TIERS for finding in findings):
+            return None
+        return findings, list(content["not_checked"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
