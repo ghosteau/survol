@@ -42,6 +42,20 @@ class ExtractNotebookTest(support.ProjectTest):
         self.extract(notebook('text = "%s" \\\n    % name'))
         self.assertIn("% name", self.code())
 
+    def test_timed_lines_keep_their_python(self):
+        for line in ("%time torch.load('x')", "%timeit -n 10 -r 3 torch.load('x')", "    %prun torch.load('x')",
+                     "took = %timeit -o torch.load('x')", "%%timeit torch.load('x')"):
+            with self.subTest(line=line):
+                self.extract(notebook(f"if True:\n{line}" if line[0] == " " else line))
+                ast.parse(self.code())
+                self.assertIn("torch.load('x')", self.code())
+
+    def test_odd_notebooks_are_handled(self):
+        with self.assertRaises(NotebookError):
+            self.extract("[" * 200_000)
+        self.extract('{"cells": [{"cell_type": "code", "source": "x = \'\\udce9\'\\ny = 1"}]}')
+        self.assertIn("y = 1", self.code())
+
     def test_timing_cells_keep_their_python(self):
         self.extract(notebook("%%time\nimport pickle\npickle.load(f)"))
         ast.parse(self.code())

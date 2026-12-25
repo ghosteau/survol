@@ -1,7 +1,7 @@
 """The command behind Survol: scan a project, rank what was found, and check it again.
 
     python scan.py scan <project>
-    python scan.py rank <project> <file.json>
+    python scan.py rank <project> [file.json]
     python scan.py set-tier <project> <id> <tier> <reason>
     python scan.py recheck <project> <id>
 
@@ -15,15 +15,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from check_code import check_code
-from check_dependencies import check_dependencies
+from check_dependencies import check_dependencies, still_installed
 from check_github import check_github
 from check_secrets import check_secrets
 from findings import (
-    TIERS, CheckResult, Finding, ResultsFolderError, by_tier, load, load_choices, merge, save, save_choice,
+    TIERS, CheckResult, Finding, ResultsFolderError, by_tier, has_full_fix, load, load_choices, merge, proofs,
+    results_folder, save, save_choice, why_untrusted,
 )
 from report import place, plain, render_table, write_report
 from suppressions import find_suppressions
-from tools import run_tool
 
 DONE, STILL_THERE, REFUSED = 0, 1, 2
 VULNERABILITIES_SHOWN = 5
@@ -48,8 +48,9 @@ def find_root(folder: Path) -> Path:
     """The whole git repository that a folder belongs to, or the folder itself."""
     if not folder.is_dir():
         raise Refused(f"{plain(folder)} isn't a folder.")
-    root = run_tool(["git", "rev-parse", "--show-toplevel"], folder.resolve())
-    return Path(root.stdout.strip()).resolve() if root.code == 0 and root.stdout.strip() else folder.resolve()
+    # git itself isn't asked, because the project's own settings can send it to another folder.
+    folder = folder.resolve()
+    return next((parent for parent in (folder, *folder.parents) if (parent / ".git").exists()), folder)
 
 
 def run_check(name: str, project: Path) -> CheckResult:
@@ -65,10 +66,8 @@ def run_check(name: str, project: Path) -> CheckResult:
 def saved_results(project: Path) -> tuple[list[Finding], list[str]]:
     results = load(project)
     if results is None:
-        raise Refused(
-            "There are no results to use. Run a scan first. If .survol is committed to git, take it out: "
-            "results that come with a project can't be trusted."
-        )
+        reason = why_untrusted(project)
+        raise Refused(f"The results can't be used: {reason}." if reason else "There are no results yet. Run a scan first.")
     return results
 
 
@@ -111,7 +110,7 @@ def for_ranking(finding: Finding) -> dict:
     if finding.other_places:
         entry["also_in"] = plain(", ".join(finding.other_places))
     if finding.fixed_version:
-        entry["fixed_in"] = plain(finding.fixed_version)
+        entry["fixed_in" if has_full_fix(finding) else "partly_fixed_in"] = plain(finding.fixed_version)
     if finding.vulnerabilities:
         entry["vulnerabilities"] = [
             plain(f"{hole['ids'][0]} ({hole['severity'] or 'unrated'}): {hole['summary']}")
@@ -126,10 +125,12 @@ def for_ranking(finding: Finding) -> dict:
 def scan(project: Path) -> int:
     with ThreadPoolExecutor() as pool:
         results = list(pool.map(lambda name: run_check(name, project), CHECKS))
+    checked_something = any(result.complete or result.findings for result in results)
+    results.append(find_suppressions(project))
     findings = merge([finding for result in results for finding in result.findings])
     apply_choices(findings, load_choices(project))
     findings = by_tier(findings)
-    not_checked = [line for result in results for line in result.not_checked] + find_suppressions(project)
+    not_checked = [line for result in results for line in result.not_checked]
     store(project, findings, not_checked)
 
     print(f"Survol: {plain(project.name)}")
@@ -143,16 +144,25 @@ def scan(project: Path) -> int:
     print("\nNot checked:")
     for line in not_checked or ["nothing to report"]:
         print(f"- {plain(line)}")
-    return DONE if any(result.complete or result.findings for result in results) else REFUSED
+    reason = why_untrusted(project)
+    if reason:
+        print(f"\nThese findings can't be ranked or checked again: {reason}.")
+    else:
+        print(f"\nThe ranking belongs in {plain(ranking_file(project), 1000)}")
+    return DONE if checked_something else REFUSED
 
 
 # rank -------------------------------------------------------------------------
 
 
+def ranking_file(project: Path) -> Path:
+    return results_folder(project) / "ranking.json"
+
+
 def read_ranking(file: Path, findings: list[Finding]) -> list[tuple[Finding, dict]]:
     try:
         entries = json.loads(file.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise Refused(f"{plain(file)} can't be read as JSON.") from None
     if not isinstance(entries, list):
         raise Refused("The ranking must be a list of {id, tier, reason, title}.")
@@ -214,13 +224,21 @@ def set_tier(project: Path, identifier: str, tier: str, reason: str) -> int:
 def is_same_problem(old: Finding, new: Finding) -> bool:
     if (old.kind, old.rule, old.package.lower()) == (new.kind, new.rule, new.package.lower()):
         return True
+    if old.rule == "secret-in-ignored-file" and new.kind == "secret":
+        return old.path == new.path
     return bool(old.weakness) and (old.weakness, old.path) == (new.weakness, new.path)
+
+
+def is_deleted(project: Path, finding: Finding) -> bool:
+    from_github = finding.tool.startswith("GitHub")  # its paths needn't exist in this copy
+    return bool(finding.path) and finding.in_files and not from_github and not (project / finding.path).exists()
 
 
 def recheck(project: Path, identifier: str) -> int:
     findings, not_checked = saved_results(project)
     old = pick(findings, identifier)
-    result = run_check(old.tool.split(", ")[0], project)
+    tool = old.tool.split(", ")[0]
+    result = run_check("GitHub" if tool.startswith("GitHub") else tool, project)
     now = merge(result.findings)
 
     same = next((finding for finding in now if finding.id == old.id), None)
@@ -232,11 +250,10 @@ def recheck(project: Path, identifier: str) -> int:
             print(f"{old.id} is still there: {plain(same.title)}, in {plain(place(same))}")
         return STILL_THERE
 
-    if not result.complete or old.path in result.unchecked_paths:
-        print(f"Couldn't check {old.id} again:")
-        for line in result.not_checked:
-            print(f"- {plain(line)}")
-        return REFUSED
+    if still_installed(project, old):
+        print(f"{old.id} is still there: {plain(old.package)} {plain(old.version)} is still installed "
+              f"in {plain(old.environment)}")
+        return STILL_THERE
 
     # Editing a line gives it a new ID, so look for the same problem under another one.
     known = {finding.id for finding in findings}
@@ -248,7 +265,23 @@ def recheck(project: Path, identifier: str) -> int:
             print(f"- {finding.id}: {plain(finding.title)}, in {plain(place(finding))}")
         return STILL_THERE
 
-    print(f"{old.id} is gone.")
+    # Not finding it again only means something if the scanner really looked there.
+    if not proofs(old) & result.checked:
+        print(f"Couldn't check {old.id} again, so it may still be there:")
+        if is_deleted(project, old):
+            print(f"- {plain(old.path)} isn't there any more. Scan again to see where things stand now")
+        for line in result.not_checked:
+            print(f"- {plain(line)}")
+        return REFUSED
+
+    if tool.startswith("GitHub"):
+        print(f"{old.id} is gone: GitHub no longer lists it as open, so it was fixed or dismissed there.")
+    else:
+        print(f"{old.id} is gone.")
+    if result.not_checked:
+        print("This check left out:")
+        for line in result.not_checked:
+            print(f"- {plain(line)}")
     if new:
         print("New since the last scan:")
         for finding in new:
@@ -267,7 +300,7 @@ def read_arguments(arguments: list[str] | None) -> argparse.Namespace:
         command = commands.add_parser(name)
         command.add_argument("project", type=Path)
         if name == "rank":
-            command.add_argument("file", type=Path)
+            command.add_argument("file", type=Path, nargs="?")
         if name in ("set-tier", "recheck"):
             command.add_argument("id")
         if name == "set-tier":
@@ -283,7 +316,7 @@ def main(arguments: list[str] | None = None) -> int:
         if options.command == "scan":
             return scan(project)
         if options.command == "rank":
-            return rank(project, options.file)
+            return rank(project, options.file or ranking_file(project))
         if options.command == "set-tier":
             return set_tier(project, options.id, options.tier, options.reason)
         return recheck(project, options.id)
@@ -295,5 +328,5 @@ def main(arguments: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

@@ -10,6 +10,12 @@ PYTHON_CELL_MAGICS = ("%%time", "%%timeit", "%%capture", "%%prun")
 # Lines only a notebook understands: %magic, !command, x = !command, name?
 NOTEBOOK_LINE = re.compile(r"(\s*)(%{1,2}[A-Za-z_].*|!.*|[\w, ]+=\s*(?:%[A-Za-z_]|!).*|[\w.]+\?{1,2}\s*)")
 
+# %time, %timeit and %prun run the Python that follows them and their options
+TIMED_LINE = re.compile(
+    r"(\s*)(?:[\w, ]+=\s*)?%{1,2}(?:timeit|time|prun)\b"
+    r"(?:\s+-(?:[nrpl]\s*\d+|[sTDl]\s+\S+|[A-Za-z]+))*\s+(?!-)(\S.*)"
+)
+
 
 class NotebookError(Exception):
     """The notebook can't be read. The message is safe to show."""
@@ -29,10 +35,13 @@ class CellMap:
 
 
 def replace_notebook_lines(lines: list[str]) -> list[str]:
-    """Swap notebook-only lines for `pass`, so that the line count and indentation stay the same."""
+    """Turn notebook-only lines into plain Python or `pass`. The line count and indentation stay the same."""
     replaced = []
     continued = ""
     for line in lines:
+        timed = None if continued else TIMED_LINE.fullmatch(line)
+        if timed:
+            line = timed.group(1) + timed.group(2)
         special = NOTEBOOK_LINE.fullmatch(line)
         if continued or special:
             indent = special.group(1) if special and not continued else continued.removesuffix("pass")
@@ -51,7 +60,7 @@ def read_cells(notebook: Path) -> list[dict]:
         cells = content["cells"]
         if not isinstance(cells, list) or not all(isinstance(cell, dict) for cell in cells):
             raise TypeError
-    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError):
         raise NotebookError("it can't be read as a notebook") from None
     if language and not str(language).lower().startswith("python"):
         raise NotebookError(f"it is written in {re.sub(r'[^A-Za-z0-9+# ]', '', str(language))[:20]}")
@@ -73,5 +82,5 @@ def extract_notebook(notebook: Path, target: Path) -> CellMap:
         if code:
             cells.cells.append((len(lines) + 1, len(lines) + len(code), number))
             lines += replace_notebook_lines(code)
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="backslashreplace", newline="\n")
     return cells

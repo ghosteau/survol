@@ -94,6 +94,25 @@ class CheckSecretsTest(support.ProjectTest):
         for command in self.commands:
             self.assertLessEqual({"--redact", "--analyze=false", "--validate=false"}, set(command))
 
+    def test_allow_comments_are_not_obeyed(self):
+        self.check()
+        self.assertTrue(all("--no-allow-signatures" in command for command in self.commands))
+
+    def test_only_a_full_scan_proves_that_a_secret_is_gone(self):
+        self.assertEqual(self.check().checked, {"betterleaks"})
+        self.assertEqual(self.check(state="incomplete", code=2).checked, set())
+
+    def test_repository_that_git_cant_read_is_not_checked(self):
+        def run(args, project, timeout=300):
+            if args[0] == "git":
+                return ToolResult("ok", 128, "", "fatal: detected dubious ownership")
+            return ToolResult("ok", 0, json.dumps({"findings": [], "scan": {"state": "complete"}}), "")
+
+        with mock.patch.object(check_secrets, "run_tool", run):
+            result = check_secrets.check_secrets(self.project)
+        self.assertEqual((result.complete, result.checked), (False, set()))
+        self.assertIn("git couldn't read", result.not_checked[0])
+
     def test_secret_value_is_in_no_output(self):
         value = support.fake_key()
         result = self.check(files=[sighting("./config.py", value=value)], state="incomplete", code=2,
@@ -110,7 +129,9 @@ class CheckSecretsTest(support.ProjectTest):
         self.project = self.outside / "shallow copy"
         self.project.mkdir()
         self.git("clone", "-q", "--depth", "1", original.as_uri(), ".")
-        self.assertIn("older git history", self.check().not_checked[0])
+        result = self.check()
+        self.assertIn("older git history", result.not_checked[0])
+        self.assertEqual(result.checked, set(), "the secret could still be in the older history")
 
 
 class WithoutGitTest(support.ProjectTest):

@@ -68,14 +68,16 @@ def stop(process: subprocess.Popen) -> None:
         os.killpg(process.pid, signal.SIGKILL)
 
 
-def run_tool(args: list[str], project: Path, timeout: float = DEFAULT_TIMEOUT) -> ToolResult:
+def run_tool(args: list[str], project: Path, timeout: float = DEFAULT_TIMEOUT,
+             settings: dict[str, str] | None = None) -> ToolResult:
+    """Run a program in the project. `settings` are extra environment variables for it."""
     program = find_tool(args[0], project)
     if program is None:
         return ToolResult("missing")
     process = subprocess.Popen(
         [program, *args[1:]],
         cwd=project,
-        env={**os.environ, **SAFE_ENVIRONMENT},
+        env={**os.environ, **SAFE_ENVIRONMENT, **(settings or {})},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

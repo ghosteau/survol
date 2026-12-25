@@ -86,7 +86,9 @@ Next: /survol:vulgarize SV-3f2a  or  /survol:patch SV-3f2a
 - Nothing is hidden. Low findings can be collapsed into a count, with the full list in the report.
 - If you disagree with a tier, say so. Your choice is saved with the finding and kept in later scans, marked as yours **(my call)**.
 
-`/survol:recommend recheck SV-3f2a` re-runs only the check behind one finding. `patch` calls this instead of having its own copy of the scan script.
+`/survol:recommend recheck SV-3f2a` re-runs only the check behind one finding. `patch` calls this instead of having its own copy of the scan script. It says "gone" only when the scanner read the same place again. If the file was moved, deleted or skipped, it says that it couldn't check.
+
+A project can carry settings and comments that tell scanners to stay silent. Survol switches them off, shows those findings anyway, and says that they were there. `.semgrepignore` can't be switched off, so it appears under "Not checked".
 
 A scan covers the whole git repo, including subfolders with their own dependencies. In a folder that isn't a git repo, it scans the files and lists git history under "Not checked".
 
@@ -139,6 +141,10 @@ If a tool is missing, Survol shows the install command and offers to run it. It 
 2. the project's own virtual environment
 3. neither: the dependencies go under "Not checked", with a Low finding suggesting fixed versions
 
+### Java projects
+
+A Maven file (`pom.xml`) can name the servers that packages come from, and `osv-scanner` would contact them. A scanned project mustn't choose what your computer connects to, so Survol switches that step off. It checks the Java packages that have a version in the file itself, and lists the others under "Not checked". GitHub's Dependabot alerts still cover them.
+
 ### Notebooks
 
 Notebooks aren't on semgrep's list of supported formats. The script copies the code cells into temporary files, scans those, and reports the notebook and cell number.
@@ -147,13 +153,13 @@ Notebooks aren't on semgrep's list of supported formats. The script copies the c
 
 Survol ships its own small set of semgrep rules for risks in ML projects: unsafe `torch.load`, `pickle` and `joblib` loading, and `trust_remote_code=True`. General rules are fetched from semgrep when a scan runs, with extra ones for Python, JavaScript and TypeScript. They aren't copied into the repo, because their licence is more restrictive than ours.
 
-The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin and Scala, though less deeply. Languages with few or no rules, such as C, Rust and Swift, still get the dependency and secret checks. For risky code they are listed under "Not checked".
+The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin, Scala, Solidity and Terraform, though less deeply. Languages with few or no rules, such as C, Rust and Swift, still get the dependency and secret checks. For risky code they are listed under "Not checked".
 
 ### What leaves your computer
 
 | Sent to | What | Control |
 |---|---|---|
-| osv.dev (and deps.dev for Java projects) | Package names, versions, file hashes | Offline mode exists |
+| osv.dev, and deps.dev to work out which packages others bring in | Package names (including private ones), versions, file hashes | Offline mode exists |
 | semgrep.dev | The request for rules | Usage metrics switched off on every run |
 | Anthropic | Code Claude reads, and the findings | Same as any Claude session |
 | Key providers | Nothing | Betterleaks can test whether a leaked key works. Survol switches that off explicitly |

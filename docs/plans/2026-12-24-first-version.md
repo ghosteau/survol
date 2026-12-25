@@ -278,9 +278,9 @@ Decisions:
 
 - `rank` refuses unknown IDs, unknown tiers, and any tier lower than the starting one without a reason. Findings missing from the file keep their starting tier.
 - A tier set by you survives later scans, and `rank` can't replace it.
-- `recheck` never answers "gone" if its scanner didn't run.
+- `recheck` answers "gone" only if its scanner read the same place again.
 - Text from the project (paths, package names) has line breaks and control characters removed, and `|` and backticks escaped, so it can't break the table or pose as instructions.
-- If the project has `osv-scanner.toml`, `.semgrepignore` or `.betterleaksignore`, or uses `nosemgrep` or `betterleaks:allow`, the report says which ones may be hiding findings.
+- `osv-scanner.toml`, `nosemgrep` and `betterleaks:allow` in a project are switched off, and the scan says that they were there. `.semgrepignore` can't be switched off, so it goes under "Not checked".
 - With findings but no urgent ones, or with nothing found, the output still lists "Not checked" and never says "secure" or "all clear".
 
 - [ ] **Step 1:** Write the tests:

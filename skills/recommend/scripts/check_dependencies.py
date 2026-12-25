@@ -6,44 +6,29 @@ import tempfile
 from importlib import metadata
 from pathlib import Path
 
-from files import project_files, read_text, relative
-from findings import CheckResult, Finding
-from tools import run_tool, why_failed
-from versions import highest, smallest_fix
+from files import project_files, relative, site_packages_in
+from findings import CheckResult, Finding, brought_in_by, pinned_in
+from manifests import PYTHON_MANIFESTS, Asked, find_manifests, is_requirements_file
+from suppressions import some_of
+from tools import ToolResult, run_tool, why_failed
+from versions import highest, normal, smallest_fix, version_key
 
 GOOD_CODES = (0, 1, 128)  # nothing found, vulnerabilities found, no dependencies found
-
-LOCKFILES = {
-    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
-    "Pipfile.lock", "poetry.lock", "pdm.lock", "pylock.toml", "uv.lock",
-    "pom.xml", "gradle.lockfile", "buildscript-gradle.lockfile", "go.mod", "Cargo.lock",
-    "Gemfile.lock", "composer.lock", "packages.lock.json", "mix.lock", "pubspec.lock",
-    "conan.lock", "renv.lock", "stack.yaml.lock", "cabal.project.freeze",
-}
-# Files that name dependencies without exact versions, and the lockfiles that would add them.
-NEEDS_LOCKFILE = {
-    "package.json": {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"},
-    "pyproject.toml": {"poetry.lock", "pdm.lock", "pylock.toml", "uv.lock"},
-    "Pipfile": {"Pipfile.lock"},
-    "environment.yml": set(),
-    "environment.yaml": set(),
-    "build.gradle": {"gradle.lockfile"},
-    "build.gradle.kts": {"gradle.lockfile"},
-    "Cargo.toml": {"Cargo.lock"},
-    "Gemfile": {"Gemfile.lock"},
-    "composer.json": {"composer.lock"},
-}
-PYTHON_MANIFESTS = {"pyproject.toml", "Pipfile"}
-
-EXACT = re.compile(r"[A-Za-z0-9._-]+\s*(\[[^\]]*\])?\s*={2,3}\s*[^\s;,*]+\s*(;.*|--hash.*)?")
-INCLUDE = re.compile(r"(?:-r|--requirement)[\s=]+(\S+)")
-SCANNED = re.compile(r"^Scanned (.+) file and found \d+ package", re.MULTILINE)
-PYPROJECT_DEPENDENCIES = re.compile(
-    r"^\s*dependencies\s*=\s*\[\s*[\"']|^\[tool\.poetry\.dependencies\]", re.MULTILINE
-)
+NO_SETTINGS = Path(__file__).resolve().parents[1] / "rules" / "osv-scanner.toml"
+SCANNED = re.compile(r"^Scanned (.+) file and found (\d+) package", re.MULTILINE)
+UNRESOLVED = re.compile(r"^failed resolution for (.+?\.\w+): ", re.MULTILINE)
+OTHER_ERROR = re.compile(
+    r"^Error running (?!transitivedependency/requirements\b.*: failed resolution for )", re.MULTILINE)
+COMMAND = [
+    "osv-scanner", "scan", "source", "--format", "json", "--config", str(NO_SETTINGS),
+    # Working out what a Maven file brings in would contact any server that the file names.
+    "--x-disable-plugins", "transitivedependency/pomxml",
+    # This would build the project's Go or Rust code.
+    "--no-call-analysis=all",
+]
 
 
-# Reading versions ------------------------------------------------------------
+# Installed packages -----------------------------------------------------------
 
 
 def installed_versions(site_packages: Path) -> list[str]:
@@ -56,25 +41,22 @@ def installed_versions(site_packages: Path) -> list[str]:
     return sorted(versions)
 
 
-def requirement_lines(file: Path, seen: set[Path] | None = None) -> list[str]:
-    """The requirements in a file and in the files it includes with -r."""
-    seen = set() if seen is None else seen
-    if file in seen or not file.is_file():
-        return []
-    seen.add(file)
-    lines = []
-    for line in read_text(file).replace("\\\n", " ").splitlines():
-        line = re.sub(r"(^|\s)#.*", "", line).strip()
-        include = INCLUDE.fullmatch(line)
-        if include:
-            lines += requirement_lines((file.parent / include.group(1)).resolve(), seen)
-        elif line and not line.startswith("-"):
-            lines.append(line)
-    return lines
+def find_site_packages(project: Path, manifest: Path) -> Path | None:
+    for folder in (manifest.parent, project):
+        for name in (".venv", "venv", "env"):
+            for found in site_packages_in(folder / name):
+                if relative(found, project):
+                    return found
+    return None
 
 
-def is_fixed(requirements: list[str]) -> bool:
-    return all(EXACT.fullmatch(line) for line in requirements)
+def still_installed(project: Path, finding: Finding) -> bool:
+    """Is the vulnerable version still in the environment it was found in?"""
+    if not finding.environment:
+        return False
+    installed = {tuple(entry.split("==", 1)) for entry in installed_versions(project / finding.environment)}
+    return any(normal(name) == normal(finding.package) and version in finding.version.split(", ")
+               for name, version in installed)
 
 
 # Reading osv-scanner's report -------------------------------------------------
@@ -115,7 +97,7 @@ def read_vulnerability(group: dict, package: dict, details: dict[str, dict]) -> 
     }
 
 
-def read_osv(report: dict, project: Path, report_as: str | None = None) -> list[Finding]:
+def read_osv(report: dict, project: Path, report_as: str | None = None, environment: str = "") -> list[Finding]:
     """One finding per vulnerable package. `report_as` replaces the path osv-scanner saw."""
     findings = []
     for result in report.get("results", []):
@@ -134,7 +116,7 @@ def read_osv(report: dict, project: Path, report_as: str | None = None) -> list[
                 key=package["name"], severity=holes[0]["severity"], path=path,
                 package=package["name"], version=package["version"],
                 fixed_version=highest([hole["fixed_version"] for hole in holes]), vulnerabilities=holes,
-                indirect=result["source"].get("type") == "unknown",
+                indirect=result["source"].get("type") == "unknown", environment=environment,
             ))
     return findings
 
@@ -142,57 +124,8 @@ def read_osv(report: dict, project: Path, report_as: str | None = None) -> list[
 # The check --------------------------------------------------------------------
 
 
-def is_requirements_file(file: Path) -> bool:
-    return file.suffix == ".txt" and ("requirements" in file.stem or file.parent.name == "requirements")
-
-
-def names_dependencies(manifest: Path) -> bool:
-    if manifest.name == "package.json":
-        try:
-            content = json.loads(read_text(manifest))
-            return bool(content.get("dependencies") or content.get("devDependencies"))
-        except (ValueError, AttributeError):
-            return True  # unreadable, so don't claim there is nothing to check
-    if manifest.name == "pyproject.toml":
-        return bool(PYPROJECT_DEPENDENCIES.search(read_text(manifest)))
-    return True
-
-
-def folders_up_to(project: Path, folder: Path) -> list[Path]:
-    return [f for f in (folder, *folder.parents) if f == project or project in f.parents]
-
-
-def find_site_packages(project: Path, manifest: Path) -> Path | None:
-    for folder in (manifest.parent, project):
-        for name in (".venv", "venv", "env"):
-            environment = folder / name
-            for found in (environment / "Lib/site-packages", *environment.glob("lib/python*/site-packages")):
-                if found.is_dir() and relative(found, project):
-                    return found
-    return None
-
-
-def find_loose_manifests(project: Path, files: list[Path]) -> tuple[list[Path], list[Path]]:
-    """Return the files without exact versions, and the requirements files with them."""
-    names = {}
-    for file in files:
-        names.setdefault(file.parent, set()).add(file.name)
-    loose, fixed = [], []
-    for file in files:
-        if is_requirements_file(file):
-            (fixed if is_fixed(requirement_lines(file)) else loose).append(file)
-    for file in files:
-        if file.name in NEEDS_LOCKFILE and names_dependencies(file):
-            nearby = set().union(*(names.get(f, set()) for f in folders_up_to(project, file.parent)))
-            has_requirements = any(f.parent == file.parent for f in (*fixed, *loose))
-            if nearby & NEEDS_LOCKFILE[file.name] or (file.name in PYTHON_MANIFESTS and has_requirements):
-                continue
-            loose.append(file)
-    return loose, fixed
-
-
-def scan(project: Path, arguments: list[str]):
-    result = run_tool(["osv-scanner", "scan", "source", "--format", "json", *arguments], project)
+def scan(project: Path, arguments: list[str]) -> tuple[dict, ToolResult]:
+    result = run_tool([*COMMAND, *arguments], project)
     try:
         report = json.loads(result.stdout or "{}")
     except ValueError:
@@ -200,13 +133,22 @@ def scan(project: Path, arguments: list[str]):
     return report, result
 
 
-def check_environment(project: Path, site_packages: Path, path: str) -> tuple[list[Finding], str | None]:
+def without_drive(file: str) -> str:
+    """osv-scanner leaves the drive or the first slash out of some messages."""
+    return re.sub(r"^[A-Za-z]:", "", file.replace("\\", "/")).strip("/")
+
+
+def scan_environment(project: Path, site_packages: Path, path: str) -> tuple[list[Finding], str | None]:
     """Check what is really installed, reporting it under the file that asked for it."""
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder, "requirements.txt")
         file.write_text("\n".join(installed_versions(site_packages)) + "\n", encoding="utf-8")
         report, result = scan(project, ["--no-resolve", "-L", f"requirements.txt:{file}"])
-    return read_osv(report, project, report_as=path), why_failed("osv-scanner", result, GOOD_CODES)
+    findings = read_osv(report, project, report_as=path, environment=relative(site_packages, project))
+    problem = why_failed("osv-scanner", result, GOOD_CODES)
+    if not problem and OTHER_ERROR.search(result.stderr):
+        problem = "osv-scanner couldn't finish"
+    return findings, problem
 
 
 def versions_not_fixed(path: str) -> Finding:
@@ -216,49 +158,109 @@ def versions_not_fixed(path: str) -> Finding:
     )
 
 
+def is_pinned(finding: Finding, asked: Asked) -> bool:
+    pinned = asked.pinned.get(normal(finding.package))
+    return pinned is not None and version_key(pinned) == version_key(finding.version)
+
+
+def describe_gap(asked: Asked, site_packages: Path, environment: str) -> str | None:
+    """Say which packages a file asks for that its environment doesn't hold."""
+    installed = {normal(entry.split("==", 1)[0]) for entry in installed_versions(site_packages)}
+    missing = sorted(asked.names - installed)
+    if missing:
+        rest = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+        return f"{', '.join(missing[:5])}{rest} not installed in {environment}"
+    if asked.unclear:
+        return f"it doesn't name every package plainly, so only what is installed in {environment} was checked"
+    return None
+
+
 def check_dependencies(project: Path) -> CheckResult:
     project = project.resolve()
     files = list(project_files(project))
-    loose, fixed = find_loose_manifests(project, files)
+    manifests = find_manifests(project, files)
 
-    # osv-scanner doesn't recognise files such as requirements/base.txt by itself.
-    unusual = [f"requirements.txt:{file}" for file in fixed if "requirements" not in file.stem]
+    # osv-scanner doesn't recognise files such as requirements/base.txt or requirements.in by itself.
+    usual = [file for file in manifests.fixed if "requirements" in file.stem and file.suffix == ".txt"]
+    unusual = [f"requirements.txt:{file}" for file in manifests.fixed if file not in usual]
     extra = [argument for file in unusual for argument in ("-L", file)]
     report, result = scan(project, ["-r", str(project), *extra])
 
     outcome = CheckResult()
     problem = why_failed("osv-scanner", result, GOOD_CODES)
+    if not problem and OTHER_ERROR.search(result.stderr):
+        problem = "osv-scanner couldn't finish, so some vulnerabilities may be missing"
     if problem:
         outcome.complete = False
         outcome.not_checked.append(f"Dependencies: {problem}")
         if result.status != "ok":
             return outcome
 
-    loose_paths = {relative(file, project) for file in loose}
-    outcome.findings = [f for f in read_osv(report, project) if f.path not in loose_paths]
+    packages_in = {relative(Path(name), project): int(number) for name, number in SCANNED.findall(result.stderr)}
+    unresolved = {without_drive(name) for name in UNRESOLVED.findall(result.stderr)}
+    loose = {relative(file, project): asked for file, asked in manifests.loose.items()}
+    # In a loose file, osv-scanner guesses every version that isn't exact.
+    outcome.findings = [
+        finding for finding in read_osv(report, project)
+        if finding.path not in loose or is_pinned(finding, loose[finding.path])
+    ]
 
-    scanned = {relative(Path(name), project) for name in SCANNED.findall(result.stderr)}
-    for file in files:
+    for file in [*manifests.lockfiles, *manifests.fixed, *manifests.poms]:
         path = relative(file, project)
-        if (file.name in LOCKFILES or file in fixed) and path not in scanned:
-            outcome.unchecked_paths.add(path)
+        if path not in packages_in:
             outcome.not_checked.append(f"Dependencies in {path}: osv-scanner couldn't read the file")
+            continue
+        if file in manifests.poms:
+            outcome.checked.update(pinned_in(path, name) for name in manifests.poms[file])
+            continue
+        outcome.checked.add(path)
+        if without_drive(file.as_posix()) not in unresolved:
+            outcome.checked.add(brought_in_by(path))
+        else:
+            outcome.not_checked.append(f"Packages brought in by {path}: osv-scanner couldn't work out which ones")
+    outcome.checked.update(relative(file, project) for file in manifests.covered)
+
+    if manifests.poms:
+        outcome.not_checked.append(
+            "Java packages that others bring in, or that have no version of their own, in "
+            f"{some_of([relative(file, project) for file in manifests.poms])}: looking them up would contact "
+            "servers that the project chooses"
+        )
+
+    for file in manifests.dotnet:
+        path = relative(file, project)
+        if packages_in.get(path):
+            outcome.checked.add(path)
+        else:
+            outcome.not_checked.append(f"Dependencies in {path}: osv-scanner found no exact versions in it")
 
     environments: dict[Path, str | None] = {}
-    for file in loose:
+    for file, asked in manifests.loose.items():
         path = relative(file, project)
+        if path in packages_in:
+            outcome.checked.update(pinned_in(path, name) for name in asked.pinned)
         is_python = is_requirements_file(file) or file.name in PYTHON_MANIFESTS
         site_packages = find_site_packages(project, file) if is_python else None
+        if file.name == "Podfile":
+            outcome.not_checked.append(f"Dependencies in {path}: osv-scanner doesn't cover CocoaPods")
+            continue
         if site_packages is None:
-            outcome.unchecked_paths.add(path)
             outcome.not_checked.append(f"Dependencies in {path}: exact versions aren't fixed")
             outcome.findings.append(versions_not_fixed(path))
             continue
         if site_packages not in environments:
-            found, problem = check_environment(project, site_packages, path)
+            found, problem = scan_environment(project, site_packages, path)
             environments[site_packages] = problem
             outcome.findings += found
-        if environments[site_packages]:
+        gap = environments[site_packages]
+        if gap:
             outcome.complete = False
-            outcome.not_checked.append(f"Dependencies in {path}: {environments[site_packages]}")
+        else:
+            gap = describe_gap(asked, site_packages, relative(site_packages, project).split("/")[0])
+        if gap:
+            outcome.not_checked.append(f"Dependencies in {path}: {gap}")
+        else:
+            outcome.checked.update((path, brought_in_by(path)))
+    if not outcome.complete:
+        outcome.checked.clear()
     return outcome

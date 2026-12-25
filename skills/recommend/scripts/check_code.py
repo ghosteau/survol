@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from files import project_files, read_text, relative
-from findings import CheckResult, Finding, tidy_path, worst
+from findings import CheckResult, Finding, worst
 from notebooks import CellMap, NotebookError, extract_notebook
 from suppressions import some_of
 from tools import run_tool, why_failed
@@ -23,11 +23,19 @@ EXTRA_RULES = {
     ".js": "p/javascript", ".jsx": "p/javascript", ".mjs": "p/javascript", ".cjs": "p/javascript",
     ".ts": "p/typescript", ".tsx": "p/typescript",
 }
-COVERED = {*EXTRA_RULES, ".java", ".go", ".rb", ".php", ".cs", ".kt", ".scala"}
+COVERED = {*EXTRA_RULES, ".java", ".go", ".rb", ".php", ".cs", ".kt", ".kts", ".scala", ".sol", ".tf"}
+# semgrep also lists many of these as scanned, but hardly any of its rules look at them.
 BARELY_COVERED = {
-    ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".hpp": "C++", ".rs": "Rust", ".swift": "Swift",
-    ".sh": "Shell", ".ps1": "PowerShell", ".r": "R", ".jl": "Julia", ".lua": "Lua", ".lean": "Lean",
-    ".sql": "SQL",
+    ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++", ".hh": "C++", ".hxx": "C++",
+    ".m": "Objective-C or MATLAB", ".mm": "Objective-C", ".rs": "Rust", ".swift": "Swift", ".zig": "Zig",
+    ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell", ".bat": "Windows batch", ".cmd": "Windows batch",
+    ".ps1": "PowerShell", ".psm1": "PowerShell", ".pl": "Perl", ".pm": "Perl", ".lua": "Lua", ".sql": "SQL",
+    ".r": "R", ".jl": "Julia", ".lean": "Lean", ".hs": "Haskell", ".ml": "OCaml", ".clj": "Clojure",
+    ".ex": "Elixir", ".exs": "Elixir", ".erl": "Erlang", ".dart": "Dart", ".groovy": "Groovy",
+    ".vb": "Visual Basic", ".fs": "F#", ".pyw": "Python in .pyw files", ".pyx": "Cython",
+    ".mts": "TypeScript in .mts files", ".cts": "TypeScript in .cts files",
+    ".vue": "Vue", ".svelte": "Svelte", ".astro": "Astro", ".html": "HTML", ".htm": "HTML",
+    ".erb": "ERB templates", ".ejs": "EJS templates", ".jsp": "JSP", ".cshtml": "Razor", ".razor": "Razor",
 }
 
 
@@ -84,7 +92,7 @@ def read_semgrep(report: dict, project: Path, cells: Path, notebooks: dict[str, 
     seen = Counter()
     lines: dict[Path, list[str]] = {}
     for match in filter(is_wanted, report.get("results", [])):
-        file = project / tidy_path(match["path"])
+        file = project / match["path"].replace("\\", "/")
         line, cell = match["start"]["line"], None
         # semgrep hides the line itself without a login. It is only used to build the ID.
         if file not in lines:
@@ -115,9 +123,14 @@ def barely_covered_languages(files: list[Path]) -> list[str]:
     return [f"Risky code in {names}: there are few or no rules for it"]
 
 
-def run_semgrep(project: Path, rules: list[str], targets: list[str]) -> tuple[dict, str | None]:
+def run_semgrep(project: Path, rules: list[str], targets: list[str], folder: Path) -> tuple[dict, str | None]:
     configs = [argument for rule in rules for argument in ("--config", rule)]
-    result = run_tool(["semgrep", "scan", "--json", "--metrics=off", *configs, *targets], project)
+    # --disable-nosem: a comment in the project mustn't hide a finding
+    result = run_tool(
+        ["semgrep", "scan", "--json", "--metrics=off", "--disable-nosem", *configs, *targets], project,
+        # Two scans at the same time would trip over the settings file that semgrep keeps in the home folder.
+        settings={"SEMGREP_SETTINGS_FILE": str(folder / "settings.yml")},
+    )
     try:
         report = json.loads(result.stdout or "{}")
     except ValueError:
@@ -131,15 +144,16 @@ def check_code(project: Path) -> CheckResult:
     code = {relative(file, project): file for file in files if file.suffix.lower() in COVERED}
     outcome = CheckResult(not_checked=barely_covered_languages(files))
 
-    with tempfile.TemporaryDirectory(prefix="survol-") as folder:
-        cells = Path(folder).resolve()
+    with tempfile.TemporaryDirectory(prefix="survol-") as temporary:
+        folder = Path(temporary).resolve()
+        cells = folder / "cells"
+        cells.mkdir()
         notebooks: dict[str, tuple[str, CellMap]] = {}
         for number, file in enumerate(f for f in files if f.suffix == ".ipynb"):
             path = relative(file, project)
             try:
                 cell_map = extract_notebook(file, cells / f"{number}.py")
             except NotebookError as problem:
-                outcome.unchecked_paths.add(path)
                 outcome.not_checked.append(f"Risky code in {path}: {problem}")
                 continue
             notebooks[f"{number}.py"] = (path, cell_map)
@@ -150,9 +164,9 @@ def check_code(project: Path) -> CheckResult:
         extra = {EXTRA_RULES[f.suffix.lower()] for f in code.values() if f.suffix.lower() in EXTRA_RULES}
         online = [GENERAL_RULES, *sorted(extra | ({"p/python"} if notebooks else set()))]
         targets = [".", *([str(cells)] if notebooks else [])]
-        report, problem = run_semgrep(project, [str(OWN_RULES), *online], targets)
+        report, problem = run_semgrep(project, [str(OWN_RULES), *online], targets, folder)
         if problem and "exit code" in problem:
-            report, problem = run_semgrep(project, [str(OWN_RULES)], targets)
+            report, problem = run_semgrep(project, [str(OWN_RULES)], targets, folder)
             if not problem:
                 outcome.complete = False
                 outcome.not_checked.append("Common risks in code: semgrep couldn't use its online rules")
@@ -171,7 +185,7 @@ def report_gaps(outcome: CheckResult, report: dict, project: Path, cells: Path,
     """Name every file that semgrep skipped or could only partly read."""
 
     def name(path: str) -> str | None:
-        file = project / tidy_path(path)
+        file = project / path.replace("\\", "/")
         return notebooks[file.name][0] if file.parent == cells else relative(file, project)
 
     scanned = {name(path) for path in report.get("paths", {}).get("scanned", [])}
@@ -190,4 +204,5 @@ def report_gaps(outcome: CheckResult, report: dict, project: Path, cells: Path,
         outcome.not_checked.append(
             f"Risky code in parts of {count(len(partly), 'file')} that couldn't be fully read: {some_of(partly)}"
         )
-    outcome.unchecked_paths.update(skipped, partly)
+    if outcome.complete:
+        outcome.checked = {path for path in scanned if path} - set(partly)

@@ -14,7 +14,10 @@ from findings import CheckResult, Finding, tidy_path
 from tools import run_tool, why_failed
 
 GOOD_CODES = (0, 1)  # nothing found, secrets found
-OPTIONS = ["--redact", "--analyze=false", "--validate=false", "--silent", "--no-banner", "--output", "-"]
+OPTIONS = [
+    "--redact", "--analyze=false", "--validate=false", "--no-allow-signatures",
+    "--silent", "--no-banner", "--output", "-",
+]
 
 
 def read_betterleaks(report: dict, in_history: bool) -> list[Finding]:
@@ -65,14 +68,19 @@ def check_secrets(project: Path) -> CheckResult:
     project = project.resolve()
     outcome = CheckResult()
     places = {"fs": "Secrets in files"}
-    if ask_git(project, "rev-parse", "--is-inside-work-tree").strip() == "true":
+    is_shallow = False
+    if not (project / ".git").exists():
+        outcome.not_checked.append("Secrets in git history: this folder isn't a git repository")
+    elif ask_git(project, "rev-parse", "--is-inside-work-tree").strip() != "true":
+        outcome.complete = False
+        outcome.not_checked.append("Secrets in git history: git couldn't read this repository")
+    else:
         places["git"] = "Secrets in git history"
-        if ask_git(project, "rev-parse", "--is-shallow-repository").strip() == "true":
+        is_shallow = ask_git(project, "rev-parse", "--is-shallow-repository").strip() == "true"
+        if is_shallow:
             outcome.not_checked.append(
                 "Secrets in older git history: this copy of the repository only has recent commits"
             )
-    else:
-        outcome.not_checked.append("Secrets in git history: this folder isn't a git repository")
 
     with ThreadPoolExecutor() as pool:
         results = pool.map(lambda place: run_tool(["betterleaks", place, ".", *OPTIONS], project), places)
@@ -93,4 +101,6 @@ def check_secrets(project: Path) -> CheckResult:
             outcome.not_checked.append(f"{description}: {problem}")
 
     set_apart_well_kept(project, outcome.findings)
+    if outcome.complete and not is_shallow:
+        outcome.checked.add("betterleaks")
     return outcome

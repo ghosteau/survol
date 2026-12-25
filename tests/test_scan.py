@@ -10,7 +10,7 @@ from unittest import mock
 import support
 import scan
 import tools
-from findings import CheckResult, Finding
+from findings import CheckResult, Finding, brought_in_by
 
 
 def risky(line="eval(x)", rule="x.eval", path="app.py", severity="ERROR", **more):
@@ -113,6 +113,47 @@ class ScanTest(support.ProjectTest):
         self.project = self.project / "nowhere"
         self.assertEqual(self.run_scan("scan")[0], 2)
 
+    def test_scan_says_where_the_ranking_goes(self):
+        self.write("api/app.py", "x = 1\n")
+        self.commit_all()
+        root, self.project = self.project, self.project / "api"
+        _, output = self.run_scan("scan", code=[risky()])
+        self.assertIn(str(root / ".survol" / "ranking.json"), output)
+
+    def test_results_committed_to_git_are_explained_right_away(self):
+        self.write(".survol/findings.json", "{}")
+        self.commit_all()
+        _, output = self.run_scan("scan", code=[risky()])
+        self.assertIn("can't be ranked", output)
+        self.assertIn("committed to git", output)
+        self.assertIn("committed to git", self.rank()[1])
+
+    def test_git_settings_cant_move_the_scan(self):
+        self.write("app.py", "x = 1\n")
+        self.commit_all()
+        elsewhere = self.outside / "elsewhere"
+        elsewhere.mkdir()
+        self.git("config", "core.worktree", str(elsewhere))
+        self.run_scan("scan", code=[risky()])
+        self.assertTrue((self.project / ".survol/findings.json").is_file())
+        self.assertFalse((elsewhere / ".survol").exists())
+
+    def test_names_that_arent_valid_text_dont_stop_the_scan(self):
+        odd = "caf\udce9.py"
+        result = CheckResult(findings=[risky(path=odd)], not_checked=[f"Risky code in {odd}: broken"])
+        self.assertEqual(self.run_scan("scan", code_result=result)[0], 0)
+        self.assertEqual(self.rank({"id": self.only_id(), "tier": "low", "reason": "r"})[0], 0)
+
+    def test_fix_that_leaves_a_hole_open_is_not_called_a_fix(self):
+        found = package(["CVE-1", "CVE-2"])
+        found.fixed_version = "3"
+        _, output = self.run_scan("scan", dependencies=[found])
+        self.assertIn('"fixed_in": "3"', output)
+        found.vulnerabilities[1]["fixed_version"] = ""
+        _, output = self.run_scan("scan", dependencies=[found])
+        self.assertNotIn('"fixed_in"', output)
+        self.assertIn('"partly_fixed_in": "3"', output)
+
     # rank
 
     def test_rank_refuses_lower_tier_without_reason(self):
@@ -213,7 +254,7 @@ class ScanTest(support.ProjectTest):
         self.run_scan("scan", code=[risky()])
         identifier = self.only_id()
         self.assertEqual(self.run_scan("recheck", identifier, code=[risky()])[0], 1)
-        exit_code, output = self.run_scan("recheck", identifier)
+        exit_code, output = self.run_scan("recheck", identifier, code_result=CheckResult(checked={"app.py"}))
         self.assertEqual(exit_code, 0)
         self.assertIn("gone", output.lower())
         self.assertEqual(self.saved(), {})
@@ -224,20 +265,18 @@ class ScanTest(support.ProjectTest):
         def must_not_run(project):
             raise AssertionError
 
-        with mock.patch.dict(scan.CHECKS):
-            exit_code, _ = self.run_scan("recheck", self.only_id(), secrets_result=None)
-        self.assertEqual(exit_code, 0)
         checks = {name: (name, must_not_run) for name in scan.CHECKS}
         checks["semgrep"] = ("Risky code", lambda project: CheckResult(findings=[risky()]))
-        self.run_scan("scan", code=[risky()])
         with mock.patch.dict(scan.CHECKS, checks), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(scan.main(["recheck", str(self.project), self.only_id()]), 1)
 
     def test_recheck_with_missing_scanner_is_not_gone(self):
         self.run_scan("scan", code=[risky()])
         identifier = self.only_id()
+        self.write("app.py", "eval(x)")
         for result in (CheckResult(complete=False, not_checked=["Risky code: semgrep isn't installed"]),
-                       CheckResult(unchecked_paths={"app.py"}, not_checked=["Risky code in app.py: broken"])):
+                       CheckResult(checked={"other.py"}, not_checked=["Risky code in app.py: broken"]),
+                       CheckResult()):
             with self.subTest(result=result):
                 exit_code, output = self.run_scan("recheck", identifier, code_result=result)
                 self.assertEqual(exit_code, 2)
@@ -259,14 +298,63 @@ class ScanTest(support.ProjectTest):
         other = risky("eval(z)", path="b.py")
         self.run_scan("scan", code=[risky(), other])
         first = next(i for i, f in self.saved().items() if f["path"] == "app.py")
-        self.assertEqual(self.run_scan("recheck", first, code=[other])[0], 0)
+        result = CheckResult(findings=[other], checked={"app.py", "b.py"})
+        self.assertEqual(self.run_scan("recheck", first, code_result=result)[0], 0)
 
     def test_other_new_problems_are_mentioned(self):
         self.run_scan("scan", dependencies=[package()])
         new = Finding(**{**vars(package()), "package": "urllib3"})
-        exit_code, output = self.run_scan("recheck", self.only_id(), dependencies=[new])
+        result = CheckResult(findings=[new], checked={"requirements.txt"}, not_checked=["Dependencies in b.txt: loose"])
+        exit_code, output = self.run_scan("recheck", self.only_id(), dependencies_result=result)
         self.assertEqual(exit_code, 0)
         self.assertIn("urllib3", output)
+        self.assertIn("b.txt", output, "what this check skipped belongs beside the word gone")
+
+    def test_file_that_was_deleted_is_not_gone(self):
+        self.run_scan("scan", code=[risky()])
+        exit_code, output = self.run_scan("recheck", self.only_id(), code_result=CheckResult(checked={"b.py"}))
+        self.assertEqual(exit_code, 2)
+        self.assertIn("app.py isn't there any more", output)
+
+    def test_package_still_installed_is_not_gone(self):
+        self.write(".venv/Lib/site-packages/requests-2.0.dist-info/METADATA",
+                   "Metadata-Version: 2.1\nName: requests\nVersion: 2.0\n")
+        found = package()
+        found.environment = ".venv/Lib/site-packages"
+        self.run_scan("scan", dependencies=[found])
+        result = CheckResult(checked={"requirements.txt"})
+        exit_code, output = self.run_scan("recheck", self.only_id(), dependencies_result=result)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("still installed", output)
+
+    def test_package_brought_in_by_another_needs_its_own_proof(self):
+        found = package()
+        found.indirect = True
+        self.run_scan("scan", dependencies=[found])
+        result = CheckResult(checked={"requirements.txt"})
+        self.assertEqual(self.run_scan("recheck", self.only_id(), dependencies_result=result)[0], 2)
+        result.checked.add(brought_in_by("requirements.txt"))
+        self.assertEqual(self.run_scan("recheck", self.only_id(), dependencies_result=result)[0], 0)
+
+    def test_leaked_secret_that_moved_out_of_an_ignored_file_is_not_gone(self):
+        kept = Finding(kind="hygiene", title="Secret in .env, a file that git ignores", tool="betterleaks",
+                       rule="secret-in-ignored-file", key="f1", severity="high", path=".env", line=1)
+        self.run_scan("scan", secrets=[kept])
+        now = leak()
+        now.path = ".env"
+        result = CheckResult(findings=[now], checked={"betterleaks"})
+        self.assertEqual(self.run_scan("recheck", self.only_id(), secrets_result=result)[0], 1)
+
+    def test_closed_github_alert_is_gone_even_if_other_alerts_are_off(self):
+        alert = package()
+        alert.tool = "GitHub Dependabot"
+        self.run_scan("scan", github=[alert])
+        off = CheckResult(complete=False, not_checked=["GitHub code scanning alerts: off or not available"])
+        self.assertEqual(self.run_scan("recheck", self.only_id(), github_result=off)[0], 2)
+        off.checked.add("GitHub Dependabot")
+        exit_code, output = self.run_scan("recheck", self.only_id(), github_result=off)
+        self.assertEqual(exit_code, 0)
+        self.assertIn("dismissed", output)
 
     def test_secret_left_in_git_history_is_not_gone(self):
         self.run_scan("scan", secrets=[leak(), leak(in_history=True)])

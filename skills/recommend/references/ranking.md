@@ -27,7 +27,7 @@ If you find no evidence either way, keep the scanner's tier and say that you fou
 
 **Leaked secret.** It stays urgent wherever it is, including when only the git history still has it. Whether the GitHub repository is public or private tells you how many people could have read it. It drops only if the user says it was cancelled or was never real.
 
-**Dependency.** Search for the package's import, then for the part each vulnerability is about. Used by code that strangers reach: keep or raise it. Used, but not that part: `mild`. Not imported anywhere: `low`, unless another package that is used brings it in. "Brought in by another package" means that Survol worked out the version, so the installed one could differ. One update often fixes several findings, so say which.
+**Dependency.** Search for the package's import, then for the part each vulnerability is about. Used by code that strangers reach: keep or raise it. Used, but not that part: `mild`. Not imported anywhere: `low`, unless another package that is used brings it in. "Brought in by another package" means that Survol worked out the version, so the installed one could differ. One update often fixes several findings, so say which. `partly_fixed_in` means that the update still leaves a vulnerability open, so say that too.
 
 **Risky code.** Follow the value back to where it comes from. The same line is urgent when it takes a visitor's input and mild when it only takes the user's own files. Raise a scanner's `mild` when a stranger controls the input.
 

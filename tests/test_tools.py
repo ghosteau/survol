@@ -36,6 +36,10 @@ class RunToolTest(support.ProjectTest):
         result = self.python("import os; print(os.path.basename(os.getcwd()))")
         self.assertEqual(result.stdout.strip(), "projet été")
 
+    def test_settings_reach_the_tool(self):
+        result = self.python("import os; print(os.environ['SURVOL_TEST'])", settings={"SURVOL_TEST": "yes"})
+        self.assertEqual(result.stdout.strip(), "yes")
+
     def test_missing_tool_is_reported_not_raised(self):
         self.assertEqual(run_tool(["no-such-tool-anywhere"], self.project).status, "missing")
 

@@ -1,6 +1,11 @@
-"""Compares version numbers without needing any package."""
+"""Compares package names and version numbers without needing any package."""
 
 import re
+
+
+def normal(name: str) -> str:
+    """Python treats A.b, a-b and A_B as one package."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def version_key(version: str) -> tuple[int, ...]:

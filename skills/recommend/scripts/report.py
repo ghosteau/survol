@@ -8,7 +8,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-from findings import TIERS, Finding, write_result
+from findings import TIERS, Finding, has_full_fix, write_result
 
 LOW_SHOWN = 3
 TIER_MEANINGS = {
@@ -106,7 +106,8 @@ def details(finding: Finding) -> list[str]:
     if finding.other_places:
         lines.append(f"- Also in: {escaped(', '.join(finding.other_places), 2000)}")
     if finding.fixed_version:
-        lines.append(f"- Fixed in version: {escaped(finding.fixed_version)}")
+        extent = "Fixed" if has_full_fix(finding) else "Only partly fixed"
+        lines.append(f"- {extent} in version: {escaped(finding.fixed_version)}")
     lines.append(f"- Found by: {escaped(finding.tool)} (rule {escaped(finding.rule)}, rated {escaped(finding.severity)})")
     for hole in finding.vulnerabilities:
         fix = f", fixed in {escaped(hole['fixed_version'])}" if hole["fixed_version"] else ", no fix yet"

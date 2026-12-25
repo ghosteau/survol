@@ -5,11 +5,12 @@ import json
 import os
 import tempfile
 import unicodedata
+from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from tools import run_tool
-from versions import highest
+from versions import highest, normal
 
 TIERS = ("urgent", "mild", "low")
 RESULTS_FOLDER = ".survol"
@@ -44,6 +45,7 @@ class Finding:
     fixed_version: str = ""
     vulnerabilities: list[dict] = field(default_factory=list)  # ids, summary, severity, fixed_version
     indirect: bool = False  # a dependency that another package brought in
+    environment: str = ""  # the installed packages it was found in, instead of a file
     in_files: bool = True
     in_history: bool = False
     other_places: list[str] = field(default_factory=list)
@@ -60,21 +62,45 @@ class CheckResult:
     findings: list[Finding] = field(default_factory=list)
     not_checked: list[str] = field(default_factory=list)
     complete: bool = True  # False when the scanner didn't run, or not fully
-    unchecked_paths: set[str] = field(default_factory=set)
+    checked: set[str] = field(default_factory=set)  # what the scanner really read, see `proofs`
     facts: list[str] = field(default_factory=list)  # about the project, useful for ranking
+
+
+def brought_in_by(path: str) -> str:
+    return f"packages brought in by {path}"
+
+
+def pinned_in(path: str, package: str) -> str:
+    return f"{normal(package)} in {path}"
+
+
+def proofs(finding: Finding) -> set[str]:
+    """What a check must have read before a missing finding means that it is gone. Any one is enough."""
+    tool = finding.tool.split(", ")[0]
+    if tool.startswith("GitHub") or finding.kind == "secret" or finding.rule == "secret-in-ignored-file":
+        return {tool}
+    if finding.indirect:
+        return {brought_in_by(finding.path)}
+    if finding.kind == "dependency":
+        return {finding.path, pinned_in(finding.path, finding.package)}
+    return {finding.path}
 
 
 def tidy_path(path: str) -> str:
     return unicodedata.normalize("NFC", path.replace("\\", "/")).removeprefix("./")
 
 
-def finding_id(finding: Finding) -> str:
+def fingerprint(finding: Finding) -> str:
     # One leaked key is one problem, wherever it was found and whichever rule found it.
     if finding.kind == "secret":
         parts = [finding.kind, finding.key]
     else:
         parts = [finding.kind, finding.rule, tidy_path(finding.path), finding.key]
-    return "SV-" + hashlib.sha256("\0".join(parts).encode()).hexdigest()[:6]
+    return hashlib.sha256("\0".join(parts).encode(errors="surrogatepass")).hexdigest()
+
+
+def finding_id(finding: Finding, length: int = 6) -> str:
+    return "SV-" + fingerprint(finding)[:length]
 
 
 def starting_tier(kind: str, severity: str) -> str:
@@ -111,6 +137,7 @@ def join_vulnerabilities(first: list[dict], second: list[dict]) -> list[dict]:
         else:
             same["ids"] = same["ids"] + [i for i in hole["ids"] if i not in same["ids"]]
             same["severity"] = worst("dependency", [same["severity"], hole["severity"]])
+            same["fixed_version"] = highest([same["fixed_version"], hole["fixed_version"]])
     return joined
 
 
@@ -128,7 +155,9 @@ def join(first: Finding, second: Finding) -> None:
     first.severity = worst(first.kind, [first.severity, second.severity])
     first.vulnerabilities = join_vulnerabilities(first.vulnerabilities, second.vulnerabilities)
     first.fixed_version = highest([first.fixed_version, second.fixed_version])
-    first.version = first.version or second.version
+    versions = first.version.split(", ") if first.version else []
+    first.version = ", ".join(versions + [v for v in [second.version] if v and v not in versions])
+    first.environment = first.environment or second.environment
     if second.tool not in first.tool.split(", "):
         first.tool += f", {second.tool}"
 
@@ -140,16 +169,23 @@ def merge(findings: list[Finding]) -> list[Finding]:
         finding.path = tidy_path(finding.path)
         if finding.kind == "dependency":
             finding.key = finding.package.lower()
-        finding.id = finding_id(finding)
-        if finding.id in known:
-            join(known[finding.id], finding)
-        else:
-            known[finding.id] = finding
+        same = known.setdefault(fingerprint(finding), finding)
+        if same is not finding:
+            join(same, finding)
+    short = Counter(finding_id(finding) for finding in known.values())
     for finding in known.values():
+        finding.id = finding_id(finding)
+        if short[finding.id] > 1:  # two different problems, so give both a longer ID
+            finding.id = finding_id(finding, length=16)
         if finding.kind == "dependency":
             finding.title = package_title(finding)
         finding.start_tier = finding.tier = starting_tier(finding.kind, finding.severity)
     return by_tier(sorted(known.values(), key=lambda f: (f.path, f.line or 0, f.id)))
+
+
+def has_full_fix(finding: Finding) -> bool:
+    """Does the fixed version solve every one of its vulnerabilities?"""
+    return bool(finding.fixed_version) and all(hole["fixed_version"] for hole in finding.vulnerabilities)
 
 
 def by_tier(findings: list[Finding]) -> list[Finding]:
@@ -169,7 +205,8 @@ def write_result(project: Path, name: str, text: str) -> Path:
         raise ResultsFolderError(f"{RESULTS_FOLDER} leads outside the project, so nothing was saved.")
     for file_name, content in ((".gitignore", "*\n"), (name, text)):
         handle, temporary = tempfile.mkstemp(dir=folder)
-        with open(handle, "w", encoding="utf-8", newline="\n") as file:
+        # File names on Linux needn't be valid text.
+        with open(handle, "w", encoding="utf-8", errors="backslashreplace", newline="\n") as file:
             file.write(content)
         os.replace(temporary, folder / file_name)
     return folder / name
@@ -181,18 +218,26 @@ def save(project: Path, findings: list[Finding], not_checked: list[str]) -> None
     write_result(project, RESULTS_FILE, json.dumps(content, indent=2, ensure_ascii=False) + "\n")
 
 
+def why_untrusted(project: Path) -> str | None:
+    """Results that came with the project could have been written to hide something."""
+    if not (project / ".git").exists():
+        return None
+    tracked = run_tool(["git", "ls-files", "--", f":(icase){RESULTS_FOLDER}"], project)
+    if tracked.status != "ok" or tracked.code != 0:
+        return f"git couldn't say whether {RESULTS_FOLDER} came with the project"
+    if tracked.stdout.strip():
+        return f"{RESULTS_FOLDER} is committed to git, and results that come with a project can't be trusted"
+    return None
+
+
 def read_result(project: Path, name: str) -> dict | None:
     """Read one file from the results folder, or None if it can't be trusted."""
     file = results_folder(project) / name
-    if file.resolve() != file or not file.is_file():
-        return None
-    # Results that came with the project could have been written to hide something.
-    tracked = run_tool(["git", "ls-files", "--", RESULTS_FOLDER], project)
-    if tracked.stdout.strip():
+    if file.resolve() != file or not file.is_file() or why_untrusted(project):
         return None
     try:
         content = json.loads(file.read_text(encoding="utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return content if isinstance(content, dict) else None
 

@@ -32,7 +32,8 @@ class CheckCodeTest(support.ProjectTest):
         """Run the check with a stand-in semgrep. `codes` holds one exit code per run."""
         self.commands = []
 
-        def semgrep(args, project, timeout=300):
+        def semgrep(args, project, timeout=300, settings=None):
+            self.settings = settings
             code = codes[min(len(self.commands), len(codes) - 1)]
             self.commands.append(args)
             cells = Path(args[-1])
@@ -89,6 +90,45 @@ class CheckCodeTest(support.ProjectTest):
         self.write("src/b.rs", "fn main() {}")
         self.assertEqual(self.check().not_checked, ["Risky code in Rust (2 files): there are few or no rules for it"])
 
+    def test_every_kind_of_code_is_accounted_for(self):
+        for name in ("a.vue", "a.svelte", "a.html", "a.mts", "a.cts", "a.pyw", "a.dart", "a.pl", "a.ex", "a.bash",
+                     "a.bat", "a.m", "a.cxx", "a.hs", "a.clj", "a.groovy", "a.vb", "a.fs", "a.erb", "a.jsp"):
+            with self.subTest(name=name):
+                file = self.write(name, "x")
+                self.assertEqual(len(self.check(scanned=[name]).not_checked), 1)
+                file.unlink()
+        for name in ("a.sol", "a.tf", "a.kts"):
+            with self.subTest(name=name):
+                file = self.write(name, "x")
+                self.assertEqual(self.check(scanned=[name]).not_checked, [])
+                self.assertIn(name, self.check(scanned=[]).not_checked[0])
+                file.unlink()
+
+    def test_scans_at_the_same_time_dont_share_a_settings_file(self):
+        self.write("a.py", "x = 1\n")
+        self.check()
+        first = Path(self.settings["SEMGREP_SETTINGS_FILE"])
+        self.check()
+        self.assertNotEqual(first, Path(self.settings["SEMGREP_SETTINGS_FILE"]))
+        self.assertFalse(first.is_relative_to(self.project))
+        self.assertFalse(first.parent.exists(), "it is thrown away afterwards")
+
+    def test_ignore_comments_are_not_obeyed(self):
+        self.write("a.py", "x = 1\n")
+        self.check()
+        self.assertIn("--disable-nosem", self.commands[0])
+
+    def test_file_names_with_split_accents(self):
+        name = "e\u0301te\u0301.py"
+        self.write(name, "eval(x)\n")
+        result = self.check([match("x.eval", name, 1)])
+        [finding] = result.findings
+        self.assertEqual((finding.path, result.not_checked), ("\u00e9t\u00e9.py", []))
+        self.assertEqual(result.checked, {"\u00e9t\u00e9.py"})
+        self.project.joinpath(name).unlink()
+        self.write("\u00e9t\u00e9.py", "eval(x)\n")
+        self.assertEqual(self.check([match("x.eval", "\u00e9t\u00e9.py", 1)]).findings[0].id, finding.id)
+
     def test_general_rules_always_run(self):
         self.write("Dockerfile", "FROM scratch\n")
         self.check()
@@ -128,18 +168,18 @@ class CheckCodeTest(support.ProjectTest):
         self.write("tests/test_a.py", "x = 1\n")
         result = self.check(scanned=["a.py"])
         self.assertIn("tests/test_a.py", result.not_checked[0])
-        self.assertEqual(result.unchecked_paths, {"tests/test_a.py"})
+        self.assertEqual(result.checked, {"a.py"})
 
     def test_code_that_isnt_valid_python_is_named(self):
         self.write("old.py", "print 'hello'\n")
         result = self.check()
         self.assertIn("old.py", result.not_checked[0])
-        self.assertEqual(result.unchecked_paths, {"old.py"})
+        self.assertEqual(result.checked, set())
 
     def test_files_semgrep_couldnt_finish_are_named(self):
         self.write("a.py", "x = 1\n")
         result = self.check(errors=[{"code": 2, "level": "warn", "type": "Timeout", "path": "a.py"}])
-        self.assertEqual(result.unchecked_paths, {"a.py"})
+        self.assertEqual(result.checked, set())
 
     def test_no_online_rules_falls_back_and_says_so(self):
         self.write("a.py", "eval(x)\n")
@@ -149,6 +189,7 @@ class CheckCodeTest(support.ProjectTest):
         self.assertEqual(len(result.findings), 1)
         self.assertFalse(result.complete)
         self.assertIn("online rules", result.not_checked[0])
+        self.assertEqual(result.checked, set(), "without the online rules, nothing is proven")
 
     def test_crash_and_missing_are_not_checked(self):
         self.write("a.py", "x = 1\n")
@@ -164,7 +205,8 @@ class CheckCodeTest(support.ProjectTest):
         self.write("stats.ipynb", notebook("x <- 1", language="R"))
         result = self.check([match("x.eval", "a.py", 1)])
         self.assertEqual(len(result.findings), 1)
-        self.assertEqual(result.unchecked_paths, {"broken.ipynb", "stats.ipynb"})
+        self.assertEqual(result.checked, {"a.py"})
+        self.assertTrue(all(any(name in line for line in result.not_checked) for name in ("broken.ipynb", "stats.ipynb")))
 
     def test_usage_metrics_are_always_off(self):
         self.write("a.py", "x = 1\n")

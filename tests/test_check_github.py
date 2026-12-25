@@ -77,6 +77,11 @@ class CheckGithubTest(support.ProjectTest):
         result = self.check({"dependabot": 1, "secret-scanning": 1})
         self.assertEqual(result.not_checked, ["GitHub Dependabot alerts: off or not available",
                                               "GitHub secret scanning alerts: off or not available"])
+        self.assertEqual(result.checked, {"GitHub code scanning"})
+
+    def test_each_finding_names_its_kind_of_alert(self):
+        [first, *_] = self.check({"code-scanning": self.recorded("code-scanning")}).findings
+        self.assertEqual(first.tool, "GitHub code scanning")
 
     def test_signed_out_missing_or_unlinked_is_one_line(self):
         cases = {"isn't signed in": ToolResult("ok", 4), "isn't installed": ToolResult("missing"),

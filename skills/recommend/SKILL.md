@@ -27,7 +27,11 @@ Give the command up to 10 minutes. If `python` isn't there, use `python3`.
 python "${CLAUDE_SKILL_DIR}/scripts/scan.py" scan "<project folder>"
 ```
 
-It covers the whole git repository, saves the results in `.survol/`, and prints one line per finding.
+It covers the whole git repository, saves the results in `.survol/`, and prints one line per finding. Its last line says where the ranking belongs.
+
+- Output cut off? The full list is in `.survol/report.md`, beside that ranking file.
+- "These findings can't be ranked"? Skip step 3. Judge the findings all the same, show them in a table of your own with the "Not checked" list, and pass on the reason it printed.
+- Exit code 2 means that nothing could be checked. Say so and don't present a result.
 
 If a scanner isn't installed, carry on with the others. At the end, say what the missing one would have checked, and offer the command from [installing-scanners.md](references/installing-scanners.md). Install only after a yes, then scan again.
 
@@ -37,7 +41,7 @@ Read [ranking.md](references/ranking.md). Then, for every finding, look at the c
 
 ## 3. Rank
 
-Write `<project folder>/.survol/ranking.json`, with an entry for every finding, the most important first:
+Write the ranking to the path that the scan printed, with an entry for every finding, the most important first:
 
 ```json
 [
@@ -54,7 +58,7 @@ Write `<project folder>/.survol/ranking.json`, with an entry for every finding, 
 - `reason`: the evidence for this tier in this project, with the file and line or the search that shows it.
 
 ```
-python "${CLAUDE_SKILL_DIR}/scripts/scan.py" rank "<project folder>" "<project folder>/.survol/ranking.json"
+python "${CLAUDE_SKILL_DIR}/scripts/scan.py" rank "<project folder>"
 ```
 
 If it refuses, it says why. Correct the file and run it again.
@@ -85,4 +89,10 @@ python "${CLAUDE_SKILL_DIR}/scripts/scan.py" set-tier "<project folder>" <id> <u
 python "${CLAUDE_SKILL_DIR}/scripts/scan.py" recheck "<project folder>" <id>
 ```
 
-It runs only the check behind that finding. Report what it prints: exit code 0 means gone, 1 means still there, and 2 means it couldn't check, which is not the same as gone.
+It runs only the check behind that finding. Report what it prints, including what the check left out:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Gone. The scanner looked in the same place again and didn't find it |
+| 1 | Still there |
+| 2 | It couldn't check, for example because the file was moved. That is not the same as gone |

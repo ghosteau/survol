@@ -1,8 +1,11 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 import support
+import findings
+from tools import ToolResult
 from findings import (
     Finding,
     ResultsFolderError,
@@ -95,6 +98,24 @@ class MergeTest(unittest.TestCase):
                            package(ids=["CVE-2"], fixed_version="2.10.0")])
         self.assertEqual(finding.fixed_version, "2.10.0")
 
+    def test_every_version_of_a_package_is_shown(self):
+        [finding] = merge([package(version="3.10.1"), package(version="4.17.20"), package(version="3.10.1")])
+        self.assertEqual(finding.version, "3.10.1, 4.17.20")
+
+    def test_findings_with_the_same_short_id_are_both_kept(self):
+        seen = {}
+        for number in range(200_000):
+            finding = Finding(
+                kind="code", title="t", tool="semgrep", rule="r", key=str(number), severity="ERROR", path="a.py")
+            identifier = finding_id(finding)
+            if identifier in seen:
+                break
+            seen[identifier] = finding
+        else:
+            self.fail("no clash found")
+        found = merge([seen[identifier], finding])
+        self.assertEqual(len({f.id for f in found}), 2)
+
     def test_title_without_a_known_version(self):
         [finding] = merge([package(version="")])
         self.assertEqual(finding.title, "requests has 1 known vulnerability")
@@ -159,6 +180,23 @@ class SavingTest(support.ProjectTest):
         (self.project / ".survol/.gitignore").unlink()
         self.commit_all()
         self.assertIsNone(load(self.project))
+
+    def test_committed_results_are_spotted_whatever_their_capitals(self):
+        self.write("a.py", "x")
+        self.commit_all()
+        blob = self.git("hash-object", "-w", "a.py").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},.Survol/choices.json")
+        save(self.project, [], [])
+        self.assertIsNone(load(self.project))
+
+    def test_results_are_not_trusted_when_git_cant_answer(self):
+        self.write("a.py", "x")
+        self.commit_all()
+        save(self.project, [], [])
+        self.assertIsNotNone(load(self.project))
+        for answer in (ToolResult("missing"), ToolResult("ok", 128, "", "fatal: detected dubious ownership")):
+            with self.subTest(answer=answer), mock.patch.object(findings, "run_tool", return_value=answer):
+                self.assertIsNone(load(self.project))
 
     def test_refuses_a_results_folder_that_leads_elsewhere(self):
         elsewhere = self.outside / "elsewhere"

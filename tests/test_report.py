@@ -77,6 +77,12 @@ class WriteReportTest(support.ProjectTest):
             self.assertIn(words, text)
         self.assertNotIn("<b>", text)
 
+    def test_report_says_when_a_fix_leaves_something_open(self):
+        holes = [{"ids": [i], "summary": "", "severity": "9.8", "fixed_version": fix}
+                 for i, fix in (("A", "2.0"), ("B", ""))]
+        write_report(self.project, [finding(kind="dependency", fixed_version="2.0", vulnerabilities=holes)], [])
+        self.assertIn("Only partly fixed in version: 2.0", (self.project / ".survol/report.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

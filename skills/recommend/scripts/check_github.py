@@ -16,7 +16,7 @@ def read_dependabot(alert: dict) -> Finding:
     advisory = alert["security_advisory"]
     fix = (alert["security_vulnerability"].get("first_patched_version") or {}).get("identifier", "")
     return Finding(
-        kind="dependency", title="", tool="GitHub", rule="vulnerable-package", key=package,
+        kind="dependency", title="", tool="GitHub Dependabot", rule="vulnerable-package", key=package,
         severity=advisory["severity"], path=alert["dependency"].get("manifest_path") or "",
         package=package, fixed_version=fix,
         vulnerabilities=[{
@@ -30,7 +30,7 @@ def read_code_scanning(alert: dict) -> Finding:
     rule = alert["rule"]
     location = (alert.get("most_recent_instance") or {}).get("location") or {}
     return Finding(
-        kind="code", title=rule.get("description") or rule["id"], tool="GitHub", rule=rule["id"],
+        kind="code", title=rule.get("description") or rule["id"], tool="GitHub code scanning", rule=rule["id"],
         key=f"alert {alert['number']}", severity=rule.get("security_severity_level") or rule.get("severity") or "",
         path=location.get("path") or "", line=location.get("start_line"),
     )
@@ -38,7 +38,7 @@ def read_code_scanning(alert: dict) -> Finding:
 
 def read_secret_scanning(alert: dict) -> Finding:
     return Finding(
-        kind="secret", title=f"Leaked secret reported by GitHub ({alert['type']})", tool="GitHub",
+        kind="secret", title=f"Leaked secret reported by GitHub ({alert['type']})", tool="GitHub secret scanning",
         rule="secret-scanning", key=f"alert {alert['number']}", severity="", path=alert.get("path") or "",
     )
 
@@ -83,4 +83,5 @@ def check_github(project: Path) -> CheckResult:
             outcome.not_checked.append(f"GitHub {name} alerts: off or not available")
             continue
         outcome.findings += [read(json.loads(line)) for line in result.stdout.splitlines() if line.strip()]
+        outcome.checked.add(f"GitHub {name}")
     return outcome

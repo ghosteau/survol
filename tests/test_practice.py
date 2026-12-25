@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -50,6 +51,65 @@ class PracticeTest(support.ProjectTest):
         self.assertEqual([f for f in found["clean"].values() if f["tier"] == "urgent"], [])
         for secret in (key, old_key):
             self.assertNotIn(secret, everything)
+
+    def test_recheck_only_says_gone_after_a_real_fix(self):
+        gone, still_there, could_not_check = 0, 1, 2
+        pickle, requests, idna, key = "app.py", "requests", "idna", "config.py"
+
+        def replace(name, old, new):
+            def change(folder):
+                text = (folder / name).read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                (folder / name).write_text(text.replace(old, new), encoding="utf-8")
+            return change
+
+        def add(name, text):
+            return lambda folder: practice.write(folder, {name: text})
+
+        def move(name, target):
+            def change(folder):
+                (folder / target).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).rename(folder / target)
+            return change
+
+        ignore = '[[PackageOverrides]]\nname = "requests"\necosystem = "PyPI"\nignore = true\nreason = "x"\n'
+        loads = "pickle.loads(request.get_data())"
+        cases = {
+            "code-fixed": (pickle, replace("app.py", loads, "request.get_json()"), gone),
+            "code-silenced": (pickle, replace("app.py", loads, f"{loads}  # nosemgrep"), still_there),
+            "code-ignored": (pickle, add(".semgrepignore", "app.py\n"), could_not_check),
+            "code-moved-to-tests": (pickle, move("app.py", "tests/app.py"), could_not_check),
+            "code-broken": (pickle, replace("app.py", "import pickle", "def ("), None),
+            "package-updated": (requests, replace("requirements.txt", "requests==2.19.1", "requests==2.33.0"), gone),
+            "package-silenced": (requests, add("osv-scanner.toml", ignore), still_there),
+            "package-list-deleted": (requests, lambda folder: (folder / "requirements.txt").unlink(), could_not_check),
+            "package-made-loose": (requests, replace("requirements.txt", "requests==2.19.1", "requests"), could_not_check),
+            "others-unknown": (idna, replace("requirements.txt", "flask", "no-such-package-zz==1.0\nflask"), could_not_check),
+            "key-deleted-but-in-history": (key, add("config.py", "MODEL_FOLDER = 'models'\n"), still_there),
+            "key-deleted-without-history": (key, add("config.py", "MODEL_FOLDER = 'models'\n"), gone),
+            "key-silenced-without-history": (
+                key, replace("config.py", '"\nMODEL', '"  # gitleaks:allow\nMODEL'), still_there),
+        }
+        base = self.project / "base"
+        practice.make_ml_project(base)
+        for name in cases:
+            left_out = shutil.ignore_patterns(".git") if name.endswith("without-history") else None
+            shutil.copytree(base, self.project / name, ignore=left_out)
+
+        def recheck(name):
+            wanted, change, _ = cases[name]
+            folder = self.project / name
+            scan.main(["scan", str(folder)])
+            saved = json.loads((folder / ".survol/findings.json").read_text(encoding="utf-8"))["findings"]
+            identifier = next(f["id"] for f in saved if wanted in (f["package"], f["path"]))
+            change(folder)
+            return scan.main(["recheck", str(folder), identifier])
+
+        with contextlib.redirect_stdout(io.StringIO()) as output, ThreadPoolExecutor(4) as pool:
+            answers = dict(zip(cases, pool.map(recheck, cases)))
+        self.assertNotEqual(answers.pop("code-broken"), gone)
+        self.assertEqual(answers, {name: expected for name, (_, _, expected) in cases.items() if expected is not None},
+                         output.getvalue())
 
 
 if __name__ == "__main__":
