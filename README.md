@@ -3,7 +3,7 @@
 *Survol* is French for "flying over". It is a [Claude Code](https://code.claude.com/docs/en/overview) plugin that looks over a code project, tells you what is unsafe and how much it matters to you, and helps you fix it.
 
 > [!NOTE]
-> Survol is being built. There is nothing to install yet. The first usable version will be 0.1.0.
+> Survol is being built. `recommend` works and is being tried out. The first released version will be 0.1.0.
 
 ## Why
 
@@ -13,13 +13,15 @@ Security scanners are good at finding problems. They are less good at telling yo
 
 ## Planned for 0.1.0
 
-| Skill | What it will do |
+| Skill | What it does |
 |---|---|
-| `/survol:recommend` | Scan a project and rank the problems as urgent, mild or low, with a reason for each |
+| [`/survol:recommend`](skills/recommend/SKILL.md) (ready to try) | Scan a project and rank the problems as urgent, mild or low, with a reason for each |
 | `/survol:vulgarize` | Explain a finding or a security term in plain language |
 | `/survol:patch` | Fix one finding, after your yes, and prove that the fix worked |
 
 Later skills are in the [roadmap](ROADMAP.md).
+
+Without the scanners, `recommend` still runs and tells you what it couldn't check. [How to install them](skills/recommend/references/installing-scanners.md).
 
 ## Principles
 
@@ -44,6 +46,8 @@ python scripts/check_skills.py
 python -m unittest discover -s tests -v
 claude plugin validate . --strict
 ```
+
+To try your copy on a project, start Claude Code in that project with `claude --plugin-dir <path to survol>`.
 
 The rules for changes are in [AGENTS.md](AGENTS.md).
 

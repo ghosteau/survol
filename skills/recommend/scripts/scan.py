@@ -19,7 +19,7 @@ from check_dependencies import check_dependencies
 from check_github import check_github
 from check_secrets import check_secrets
 from findings import (
-    TIERS, CheckResult, Finding, ResultsFolderError, in_order, load, load_choices, merge, save, save_choice,
+    TIERS, CheckResult, Finding, ResultsFolderError, by_tier, load, load_choices, merge, save, save_choice,
 )
 from report import place, plain, render_table, write_report
 from suppressions import find_suppressions
@@ -128,7 +128,7 @@ def scan(project: Path) -> int:
         results = list(pool.map(lambda name: run_check(name, project), CHECKS))
     findings = merge([finding for result in results for finding in result.findings])
     apply_choices(findings, load_choices(project))
-    findings = in_order(findings)
+    findings = by_tier(findings)
     not_checked = [line for result in results for line in result.not_checked] + find_suppressions(project)
     store(project, findings, not_checked)
 
@@ -149,23 +149,24 @@ def scan(project: Path) -> int:
 # rank -------------------------------------------------------------------------
 
 
-def read_ranking(file: Path, findings: list[Finding]) -> list[tuple[Finding, str, str]]:
+def read_ranking(file: Path, findings: list[Finding]) -> list[tuple[Finding, dict]]:
     try:
         entries = json.loads(file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raise Refused(f"{plain(file)} can't be read as JSON.") from None
     if not isinstance(entries, list):
-        raise Refused("The ranking must be a list of {id, tier, reason}.")
+        raise Refused("The ranking must be a list of {id, tier, reason, title}.")
     ranking = []
     for entry in entries:
-        if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("id", "tier", "reason")):
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("id", "tier", "reason")) \
+                or not isinstance(entry.get("title", ""), str):
             raise Refused(f"Each entry needs an id, a tier and a reason, but one is {plain(entry)}")
         finding = pick(findings, entry["id"])
         if entry["tier"] not in TIERS:
             raise Refused(f"{plain(entry['tier'])} isn't a tier. Use {', '.join(TIERS)}.")
         if not entry["reason"].strip():
             raise Refused(f"{finding.id} needs a reason.")
-        ranking.append((finding, entry["tier"], entry["reason"]))
+        ranking.append((finding, entry))
     return ranking
 
 
@@ -173,12 +174,14 @@ def rank(project: Path, file: Path) -> int:
     findings, not_checked = saved_results(project)
     ranking = read_ranking(file, findings)  # refuses the whole file before anything changes
     kept = []
-    for finding, tier, reason in ranking:
+    for finding, entry in ranking:
+        finding.plain_title = plain(entry.get("title", ""), 120)
         if finding.tier_set_by == "you":
             kept.append(finding.id)
             continue
-        finding.tier, finding.reason, finding.tier_set_by = tier, plain(reason, 2000), "claude"
-    findings = in_order(findings)
+        finding.tier, finding.reason, finding.tier_set_by = entry["tier"], plain(entry["reason"], 2000), "claude"
+    position = {finding.id: number for number, (finding, _) in enumerate(ranking)}
+    findings = by_tier(sorted(findings, key=lambda finding: position.get(finding.id, len(position))))
     store(project, findings, not_checked)
 
     print(render_table(findings, not_checked))
@@ -200,7 +203,7 @@ def set_tier(project: Path, identifier: str, tier: str, reason: str) -> int:
         raise Refused("Say why, so that you still know later.")
     finding.tier, finding.reason, finding.tier_set_by = tier, plain(reason, 2000), "you"
     save_choice(project, finding)
-    store(project, in_order(findings), not_checked)
+    store(project, by_tier(findings), not_checked)
     print(f"{finding.id} is now {tier}, and stays that way in later scans.")
     return DONE
 

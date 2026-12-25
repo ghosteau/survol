@@ -52,6 +52,7 @@ class Finding:
     tier: str = ""
     reason: str = ""
     tier_set_by: str = "scanner"  # "scanner", "claude" or "you"
+    plain_title: str = ""  # Claude's wording, shown instead of the scanner's
 
 
 @dataclass
@@ -148,11 +149,12 @@ def merge(findings: list[Finding]) -> list[Finding]:
         if finding.kind == "dependency":
             finding.title = package_title(finding)
         finding.start_tier = finding.tier = starting_tier(finding.kind, finding.severity)
-    return in_order(known.values())
+    return by_tier(sorted(known.values(), key=lambda f: (f.path, f.line or 0, f.id)))
 
 
-def in_order(findings) -> list[Finding]:
-    return sorted(findings, key=lambda f: (TIERS.index(f.tier), f.path, f.line or 0, f.id))
+def by_tier(findings: list[Finding]) -> list[Finding]:
+    """Most urgent first. Findings in the same tier keep their order."""
+    return sorted(findings, key=lambda finding: TIERS.index(finding.tier))
 
 
 def results_folder(project: Path) -> Path:

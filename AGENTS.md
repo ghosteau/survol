@@ -25,6 +25,8 @@ Rules for anyone, human or AI, who changes Survol. Read the [design](docs/design
 - Write the test first.
 - Start other programs with a list of arguments, a time limit, and never through a shell.
 
+Tests use saved scanner output. To check against the real scanners, run `test_practice.py` with `SURVOL_REAL_SCANNERS=1`. To try a skill by hand, build the practice projects with `python tests/practice.py <folder>`.
+
 ## Before every commit
 
 ```bash

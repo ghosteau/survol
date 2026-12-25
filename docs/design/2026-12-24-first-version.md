@@ -145,9 +145,9 @@ Notebooks aren't on semgrep's list of supported formats. The script copies the c
 
 ### Machine learning rules
 
-Survol ships its own small set of semgrep rules for risks in ML projects: unsafe `torch.load`, `pickle` and `joblib` loading, and `trust_remote_code=True`. General Python, JavaScript and TypeScript rules are fetched from semgrep when a scan runs. They aren't copied into the repo, because their licence is more restrictive than ours.
+Survol ships its own small set of semgrep rules for risks in ML projects: unsafe `torch.load`, `pickle` and `joblib` loading, and `trust_remote_code=True`. General rules are fetched from semgrep when a scan runs, with extra ones for Python, JavaScript and TypeScript. They aren't copied into the repo, because their licence is more restrictive than ours.
 
-Other languages still get the dependency and secret checks. For risky code they are listed under "Not checked".
+The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin and Scala, though less deeply. Languages with few or no rules, such as C, Rust and Swift, still get the dependency and secret checks. For risky code they are listed under "Not checked".
 
 ### What leaves your computer
 
@@ -164,7 +164,9 @@ Claude works from the masked list and does not open `.env` files or the lines th
 
 In a `.survol/` folder in the scanned project: `findings.json` for the skills and `report.md` for you. The folder contains its own ignore file, so it can't be committed by accident **(my call)**. That matters because it is a list of your weak points.
 
-Each finding has: ID, tier, scanner's severity, reason, tool, rule or CVE, file and line (or notebook cell), and package with fixed version where relevant. IDs are derived from the finding itself, so the same problem keeps its ID between scans.
+Each finding has: ID, tier, scanner's severity, reason, tool, rule or CVE, file and line (or notebook cell), and package with fixed version where relevant. IDs are derived from the finding itself, so the same problem keeps its ID between scans. Tiers you set yourself are in `choices.json`, so they survive a scan in which a scanner was missing.
+
+One finding is one thing to fix. All the known vulnerabilities of one package in one file are a single finding, because one update fixes them. So are several sightings of the same leaked key, and several rules that describe the same mistake on the same line.
 
 ## The repo
 

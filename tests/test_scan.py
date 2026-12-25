@@ -140,6 +140,30 @@ class ScanTest(support.ProjectTest):
         self.assertTrue(all(identifier in output for identifier in self.saved()))
         self.assertIn("1 finding wasn't ranked", output)
 
+    def test_plain_title_is_shown_and_the_scanners_title_is_kept(self):
+        self.run_scan("scan", code=[risky()])
+        exit_code, output = self.rank(
+            {"id": self.only_id(), "tier": "urgent", "reason": "No login", "title": "Visitors can run code | here"})
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Visitors can run code \\| here, in app.py:1", output)
+        self.assertNotIn("Risky thing", output)
+        report = (self.project / ".survol/report.md").read_text(encoding="utf-8")
+        self.assertIn("Visitors can run code", report)
+        self.assertIn("Risky thing", report)
+
+    def test_rank_keeps_the_order_it_is_given_within_a_tier(self):
+        self.run_scan("scan", code=[risky(path="a.py"), risky(path="b.py"), risky(path="c.py"), risky(path="d.py")])
+        ids = {f["path"]: i for i, f in self.saved().items()}
+        self.rank({"id": ids["c.py"], "tier": "low", "reason": "r"}, {"id": ids["d.py"], "tier": "urgent", "reason": "r"},
+                  {"id": ids["b.py"], "tier": "urgent", "reason": "r"})
+        self.assertEqual([f["path"] for f in self.saved().values()], ["d.py", "b.py", "a.py", "c.py"])
+        self.run_scan("set-tier", ids["a.py"], "low", "r")
+        self.assertEqual([f["path"] for f in self.saved().values()], ["d.py", "b.py", "a.py", "c.py"])
+
+    def test_rank_refuses_a_title_that_isnt_text(self):
+        self.run_scan("scan", code=[risky()])
+        self.assertEqual(self.rank({"id": self.only_id(), "tier": "low", "reason": "r", "title": 3})[0], 2)
+
     def test_rank_keeps_the_not_checked_lines(self):
         result = CheckResult(findings=[risky()], not_checked=["Java: no rules"])
         self.run_scan("scan", code_result=result)

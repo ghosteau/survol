@@ -62,8 +62,10 @@ def reason_text(finding: Finding) -> str:
 
 
 def row(finding: Finding) -> str:
-    problem = escaped(finding.title)
-    if not finding.path or finding.path not in finding.title:
+    title = finding.plain_title or finding.title
+    problem = escaped(title)
+    known_place = place(finding) if finding.plain_title else finding.path
+    if not known_place or known_place not in title:
         problem += f", in {escaped(place(finding))}"
     return f"| {finding.id} | {tier_text(finding)} | {problem} | {escaped(reason_text(finding))} |"
 
@@ -94,11 +96,13 @@ def render_table(findings: list[Finding], not_checked: list[str]) -> str:
 
 def details(finding: Finding) -> list[str]:
     lines = [
-        "", f"### {finding.id}: {escaped(finding.title)}", "",
+        "", f"### {finding.id}: {escaped(finding.plain_title or finding.title)}", "",
         f"- Tier: {tier_text(finding)}",
         f"- Why: {escaped(reason_text(finding), 2000)}",
         f"- Where: {escaped(place(finding))}",
     ]
+    if finding.plain_title:
+        lines.append(f"- The scanner calls it: {escaped(finding.title)}")
     if finding.other_places:
         lines.append(f"- Also in: {escaped(', '.join(finding.other_places), 2000)}")
     if finding.fixed_version:
