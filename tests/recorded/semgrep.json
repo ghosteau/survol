@@ -1,0 +1,296 @@
+{
+ "version": "1.190.0",
+ "results": [
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.torch-load-may-run-code",
+   "path": "@CELLS@/0.py",
+   "start": {
+    "line": 1,
+    "col": 15,
+    "offset": 14
+   },
+   "end": {
+    "line": 1,
+    "col": 30,
+    "offset": 29
+   },
+   "extra": {
+    "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
+    "metadata": {
+     "title": "Model file loaded without the safe setting",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.torch-load-may-run-code",
+   "path": "model.py",
+   "start": {
+    "line": 10,
+    "col": 5,
+    "offset": 156
+   },
+   "end": {
+    "line": 10,
+    "col": 24,
+    "offset": 175
+   },
+   "extra": {
+    "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
+    "metadata": {
+     "title": "Model file loaded without the safe setting",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.torch-load-safety-off",
+   "path": "model.py",
+   "start": {
+    "line": 11,
+    "col": 5,
+    "offset": 180
+   },
+   "end": {
+    "line": 11,
+    "col": 44,
+    "offset": 219
+   },
+   "extra": {
+    "message": "The setting that stops a PyTorch file from running code is switched off.",
+    "metadata": {
+     "title": "Model file loaded with the safe setting switched off",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
+     ]
+    },
+    "severity": "ERROR",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.torch-load-may-run-code",
+   "path": "model.py",
+   "start": {
+    "line": 13,
+    "col": 5,
+    "offset": 267
+   },
+   "end": {
+    "line": 13,
+    "col": 38,
+    "offset": 300
+   },
+   "extra": {
+    "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
+    "metadata": {
+     "title": "Model file loaded without the safe setting",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.pickle-load",
+   "path": "model.py",
+   "start": {
+    "line": 14,
+    "col": 5,
+    "offset": 305
+   },
+   "end": {
+    "line": 14,
+    "col": 37,
+    "offset": 337
+   },
+   "extra": {
+    "message": "Loading a pickle file runs whatever code it contains.",
+    "metadata": {
+     "title": "Pickle data loaded, which can run code hidden in it",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.python.org/3/library/pickle.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.pickle-load",
+   "path": "model.py",
+   "start": {
+    "line": 15,
+    "col": 5,
+    "offset": 342
+   },
+   "end": {
+    "line": 15,
+    "col": 14,
+    "offset": 351
+   },
+   "extra": {
+    "message": "Loading a pickle file runs whatever code it contains.",
+    "metadata": {
+     "title": "Pickle data loaded, which can run code hidden in it",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.python.org/3/library/pickle.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.joblib-load",
+   "path": "model.py",
+   "start": {
+    "line": 16,
+    "col": 5,
+    "offset": 356
+   },
+   "end": {
+    "line": 16,
+    "col": 28,
+    "offset": 379
+   },
+   "extra": {
+    "message": "Loading a joblib file runs whatever code it contains.",
+    "metadata": {
+     "title": "Joblib file loaded, which can run code hidden in it",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://joblib.readthedocs.io/en/stable/persistence.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.trust-remote-code",
+   "path": "model.py",
+   "start": {
+    "line": 17,
+    "col": 5,
+    "offset": 384
+   },
+   "end": {
+    "line": 17,
+    "col": 71,
+    "offset": 450
+   },
+   "extra": {
+    "message": "trust_remote_code=True runs code that comes with a downloaded model or dataset.",
+    "metadata": {
+     "title": "Code from a downloaded model or dataset is allowed to run",
+     "cwe": "CWE-829: Inclusion of Functionality from Untrusted Control Sphere",
+     "references": [
+      "https://huggingface.co/docs/transformers/custom_models"
+     ]
+    },
+    "severity": "ERROR",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "python.lang.security.audit.subprocess-shell-true.subprocess-shell-true",
+   "path": "model.py",
+   "start": {
+    "line": 18,
+    "col": 40,
+    "offset": 490
+   },
+   "end": {
+    "line": 18,
+    "col": 44,
+    "offset": 494
+   },
+   "extra": {
+    "message": "Found 'subprocess' function 'call' with 'shell=True'. This is dangerous because this call will spawn the command using a shell process. Doing so propagates current shell settings and variables, which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead.",
+    "metadata": {
+     "cwe": [
+      "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
+     ],
+     "references": [
+      "https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess",
+      "https://docs.python.org/3/library/subprocess.html"
+     ]
+    },
+    "severity": "ERROR",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  },
+  {
+   "check_id": "C.Users.someone.survol.skills.recommend.rules.torch-load-may-run-code",
+   "path": "été\\modèle v2.py",
+   "start": {
+    "line": 1,
+    "col": 15,
+    "offset": 14
+   },
+   "end": {
+    "line": 1,
+    "col": 30,
+    "offset": 29
+   },
+   "extra": {
+    "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
+    "metadata": {
+     "title": "Model file loaded without the safe setting",
+     "cwe": "CWE-502: Deserialization of Untrusted Data",
+     "references": [
+      "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
+     ]
+    },
+    "severity": "WARNING",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "engine_kind": "OSS"
+   }
+  }
+ ],
+ "errors": [],
+ "paths": {
+  "scanned": [
+   "broken.py",
+   "@CELLS@/0.py",
+   "model.py",
+   "été\\modèle v2.py"
+  ]
+ }
+}
