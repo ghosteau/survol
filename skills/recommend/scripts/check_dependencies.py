@@ -9,6 +9,7 @@ from pathlib import Path
 from files import project_files, read_text, relative
 from findings import CheckResult, Finding
 from tools import run_tool, why_failed
+from versions import highest, smallest_fix
 
 GOOD_CODES = (0, 1, 128)  # nothing found, vulnerabilities found, no dependencies found
 
@@ -43,30 +44,6 @@ PYPROJECT_DEPENDENCIES = re.compile(
 
 
 # Reading versions ------------------------------------------------------------
-
-
-def version_key(version: str) -> tuple[int, ...]:
-    release = re.match(r"\d+(\.\d+)*", version.lstrip("vV="))
-    numbers = [int(part) for part in release.group().split(".")] if release else [0]
-    while len(numbers) > 1 and numbers[-1] == 0:
-        numbers.pop()
-    return tuple(numbers)
-
-
-def smallest_fix(version: str, events: list[dict]) -> str:
-    """The first fixed version on the branch that `version` belongs to."""
-    current = version_key(version)
-    later_fixes = []
-    introduced = (0,)
-    for event in events:
-        if "introduced" in event:
-            introduced = version_key(event["introduced"])
-        elif "fixed" in event:
-            if version_key(event["fixed"]) > current:
-                if introduced <= current:
-                    return event["fixed"]
-                later_fixes.append(event["fixed"])
-    return min(later_fixes, key=version_key, default="")
 
 
 def installed_versions(site_packages: Path) -> list[str]:
@@ -152,12 +129,11 @@ def read_osv(report: dict, project: Path, report_as: str | None = None) -> list[
             if not holes:
                 continue
             holes.sort(key=lambda hole: score(hole["severity"]), reverse=True)
-            fixes = [hole["fixed_version"] for hole in holes if hole["fixed_version"]]
             findings.append(Finding(
                 kind="dependency", title="", tool="osv-scanner", rule="vulnerable-package",
                 key=package["name"], severity=holes[0]["severity"], path=path,
                 package=package["name"], version=package["version"],
-                fixed_version=max(fixes, key=version_key, default=""), vulnerabilities=holes,
+                fixed_version=highest([hole["fixed_version"] for hole in holes]), vulnerabilities=holes,
                 indirect=result["source"].get("type") == "unknown",
             ))
     return findings

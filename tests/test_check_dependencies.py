@@ -5,9 +5,10 @@ from unittest import mock
 
 import support
 import check_dependencies
-from check_dependencies import installed_versions, is_fixed, read_osv, smallest_fix
+from check_dependencies import installed_versions, is_fixed, read_osv
 from findings import merge
 from tools import ToolResult
+from versions import smallest_fix
 
 
 class IsFixedTest(unittest.TestCase):

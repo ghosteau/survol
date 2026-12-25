@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from tools import run_tool
+from versions import highest
 
 TIERS = ("urgent", "mild", "low")
 RESULTS_FOLDER = ".survol"
@@ -17,7 +18,7 @@ RESULTS_FILE = "findings.json"
 SEVERITY_TIERS = {
     "malicious": "urgent", "critical": "urgent", "high": "urgent", "error": "urgent",
     "medium": "mild", "moderate": "mild", "warning": "mild",
-    "low": "low", "info": "low",
+    "low": "low", "info": "low", "note": "low",
 }
 
 
@@ -93,7 +94,8 @@ def package_title(finding: Finding) -> str:
     count = len(finding.vulnerabilities)
     holes = "1 known vulnerability" if count == 1 else f"{count} known vulnerabilities"
     origin = " (brought in by another package)" if finding.indirect else ""
-    return f"{finding.package} {finding.version}{origin} has {holes}"
+    name = f"{finding.package} {finding.version}".strip()
+    return f"{name}{origin} has {holes}"
 
 
 def join_vulnerabilities(first: list[dict], second: list[dict]) -> list[dict]:
@@ -120,7 +122,8 @@ def join(first: Finding, second: Finding) -> None:
     first.in_history = first.in_history or second.in_history
     first.severity = worst(first.kind, [first.severity, second.severity])
     first.vulnerabilities = join_vulnerabilities(first.vulnerabilities, second.vulnerabilities)
-    first.fixed_version = first.fixed_version or second.fixed_version
+    first.fixed_version = highest([first.fixed_version, second.fixed_version])
+    first.version = first.version or second.version
     if second.tool not in first.tool.split(", "):
         first.tool += f", {second.tool}"
 

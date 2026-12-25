@@ -90,6 +90,15 @@ class MergeTest(unittest.TestCase):
         [finding] = merge([package(ids=["CVE-1"]), package(ids=["CVE-2"], tool="GitHub")])
         self.assertEqual([v["ids"] for v in finding.vulnerabilities], [["CVE-1"], ["CVE-2"]])
 
+    def test_joining_keeps_the_version_that_fixes_everything(self):
+        [finding] = merge([package(ids=["CVE-1"], fixed_version="2.9.0"),
+                           package(ids=["CVE-2"], fixed_version="2.10.0")])
+        self.assertEqual(finding.fixed_version, "2.10.0")
+
+    def test_title_without_a_known_version(self):
+        [finding] = merge([package(version="")])
+        self.assertEqual(finding.title, "requests has 1 known vulnerability")
+
     def test_keeps_packages_and_files_apart(self):
         findings = merge([package(), package(name="flask"), package(path="api/requirements.txt")])
         self.assertEqual(len(findings), 3)
