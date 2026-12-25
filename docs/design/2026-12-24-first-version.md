@@ -11,6 +11,12 @@ Survol ("fly over") is a Claude Code plugin that looks over a code project, tell
 
 It is for someone who writes real software but isn't a security specialist. Scanners already find problems. What they don't do is say which of 40 warnings matters, explain it in normal language, or walk you through the fix. That gap is Survol.
 
+## Where it is heading
+
+The thesis from Survol's owner: as AI improves, security tools become essential. Survol is an open-source skill set that patches bugs and vulnerabilities, investigates networks, ensures proper encryption, and surveys the other aspects of a program that matter for a safe application, project or company.
+
+This first version covers the first part, for code projects. The [roadmap](../../ROADMAP.md) covers the rest. When a later choice is unclear, pick the one that serves this thesis.
+
 ## Goals
 
 1. One command gives a ranked table of security recommendations for a project.

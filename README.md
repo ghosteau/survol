@@ -7,6 +7,8 @@
 
 ## Why
 
+As AI gets better, software gets written faster, and so do attacks on it. Tools that keep that software safe matter more every month. Survol aims to be an open-source skill set that patches bugs and security holes, checks encryption, investigates networks, and surveys whatever else an application, a project or a company needs in order to be safe.
+
 Security scanners are good at finding problems. They are less good at telling you which of 40 warnings matters, explaining it in normal language, or walking you through the fix. Survol does that part, for people who write real software but aren't security specialists.
 
 ## Planned for 0.1.0
