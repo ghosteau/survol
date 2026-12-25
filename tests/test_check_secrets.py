@@ -1,0 +1,133 @@
+import json
+import unittest
+from unittest import mock
+
+import support
+import check_secrets
+import tools
+from findings import merge, save
+from tools import ToolResult
+
+
+def sighting(path, fingerprint="f1", line=1, value="REDACTED", rule="github-pat"):
+    """One entry the way betterleaks 2.0.3 writes it."""
+    return {
+        "rule_id": rule,
+        "description": "Uncovered a GitHub Personal Access Token.",
+        "confidence": "high",
+        "match": {"full": value, "value": value, "entropy": 4.7, "fingerprint": fingerprint},
+        "attributes": {"git.author_email": "someone@example.com", "git.message": f"add {value}"},
+        "location": {"path": path, "start_line": line, "end_line": line, "start_column": 1, "end_column": 40},
+    }
+
+
+class CheckSecretsTest(support.ProjectTest):
+    folder_name = "projet été"
+
+    def setUp(self):
+        super().setUp()
+        self.write("config.py", "x")
+        self.write(".gitignore", ".env\n")
+        self.write(".env", "x")
+        self.commit_all()
+
+    def check(self, files=(), history=(), state="complete", code=None, status="ok", stderr=""):
+        self.commands = []
+
+        def run(args, project, timeout=300):
+            if args[0] != "betterleaks":
+                return tools.run_tool(args, project, timeout)
+            self.commands.append(args)
+            entries = list(files if args[1] == "fs" else history)
+            report = {"schema_version": "1", "findings": entries, "scan": {"state": state}}
+            exit_code = code if code is not None else (1 if entries else 0)
+            return ToolResult(status, exit_code, json.dumps(report), stderr)
+
+        with mock.patch.object(check_secrets, "run_tool", run):
+            result = check_secrets.check_secrets(self.project)
+        result.findings = merge(result.findings)
+        return result
+
+    def test_secret_in_file_and_history_is_one_finding(self):
+        [finding] = self.check(files=[sighting("./config.py", line=3)], history=[sighting("config.py")]).findings
+        self.assertEqual((finding.kind, finding.tier, finding.path, finding.line), ("secret", "urgent", "config.py", 3))
+        self.assertTrue(finding.in_history)
+
+    def test_secret_only_in_history(self):
+        [finding] = self.check(history=[sighting("old.py")]).findings
+        self.assertEqual((finding.tier, finding.path, finding.in_history), ("urgent", "old.py", True))
+
+    def test_secret_only_in_a_file(self):
+        [finding] = self.check(files=[sighting("./config.py")]).findings
+        self.assertFalse(finding.in_history)
+
+    def test_ignored_env_file_is_low(self):
+        [finding] = self.check(files=[sighting("./.env")]).findings
+        self.assertEqual((finding.kind, finding.tier, finding.path), ("hygiene", "low", ".env"))
+
+    def test_ignored_env_file_that_was_once_committed_is_urgent(self):
+        [finding] = self.check(files=[sighting("./.env")], history=[sighting(".env")]).findings
+        self.assertEqual((finding.kind, finding.tier), ("secret", "urgent"))
+
+    def test_same_key_in_ignored_and_tracked_file_is_urgent(self):
+        [finding] = self.check(files=[sighting("./.env"), sighting("./config.py")]).findings
+        self.assertEqual((finding.tier, {finding.path, *finding.other_places}), ("urgent", {".env", "config.py"}))
+
+    def test_git_storage_and_installed_packages_are_left_out(self):
+        paths = ["./.git/objects/34/88", "./web/node_modules/a/test.js", "./.survol/report.md"]
+        self.assertEqual(self.check(files=[sighting(p, p) for p in paths]).findings, [])
+
+    def test_incomplete_scan_is_not_checked_but_keeps_findings(self):
+        result = self.check(files=[sighting("./config.py")], state="incomplete", code=2)
+        self.assertEqual(len(result.findings), 1)
+        self.assertFalse(result.complete)
+        self.assertTrue(result.not_checked)
+
+    def test_missing_scanner_is_one_line(self):
+        result = self.check(status="missing")
+        self.assertEqual(result.not_checked, ["Secrets: betterleaks isn't installed"])
+        self.assertFalse(result.complete)
+
+    def test_live_key_checks_are_switched_off(self):
+        self.check()
+        self.assertEqual(len(self.commands), 2)
+        for command in self.commands:
+            self.assertLessEqual({"--redact", "--analyze=false", "--validate=false"}, set(command))
+
+    def test_secret_value_is_in_no_output(self):
+        value = support.fake_key()
+        result = self.check(files=[sighting("./config.py", value=value)], state="incomplete", code=2,
+                            stderr=f"could not read {value}")
+        save(self.project, result.findings, result.not_checked)
+        saved = (self.project / ".survol/findings.json").read_text(encoding="utf-8")
+        self.assertNotIn(value, saved + repr(result))
+        self.assertNotIn("someone@example.com", saved)
+
+    def test_shallow_copy_says_older_history_is_missing(self):
+        self.write("config.py", "y")
+        self.commit_all()
+        original = self.project
+        self.project = self.outside / "shallow copy"
+        self.project.mkdir()
+        self.git("clone", "-q", "--depth", "1", original.as_uri(), ".")
+        self.assertIn("older git history", self.check().not_checked[0])
+
+
+class WithoutGitTest(support.ProjectTest):
+    def test_folder_without_git_reports_history_not_checked(self):
+        calls = []
+
+        def run(args, project, timeout=300):
+            calls.append(args[:2])
+            if args[0] != "betterleaks":
+                return tools.run_tool(args, project, timeout)
+            return ToolResult("ok", 0, json.dumps({"findings": [], "scan": {"state": "complete"}}), "")
+
+        with mock.patch.object(check_secrets, "run_tool", run):
+            result = check_secrets.check_secrets(self.project)
+        self.assertEqual(result.not_checked, ["Secrets in git history: this folder isn't a git repository"])
+        self.assertNotIn(["betterleaks", "git"], calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
