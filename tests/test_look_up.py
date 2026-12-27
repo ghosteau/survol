@@ -29,14 +29,16 @@ ENTRY = {
 class LookUpTest(unittest.TestCase):
     def setUp(self):
         self.requests, self.answer, self.code = [], json.dumps(ENTRY).encode(), 200
+        self.others = {}  # answers for other IDs, or a code
         test = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 test.requests.append((self.path, dict(self.headers)))
-                self.send_response(test.code)
+                answer = test.others.get(self.path.rpartition("/")[2], test.answer)
+                self.send_response(answer if isinstance(answer, int) else test.code)
                 self.end_headers()
-                self.wfile.write(test.answer)
+                self.wfile.write(b"" if isinstance(answer, int) else answer)
 
             def log_message(self, *arguments):
                 pass
@@ -114,13 +116,86 @@ class LookUpTest(unittest.TestCase):
         self.assertIn("CVE-2018-18074", output)
 
     def test_commits_are_not_shown_as_versions(self):
-        commits = {"type": "GIT", "repo": "https://example.com/requests", "events": [{"fixed": "bd840450c0d1"}]}
+        commits = {"type": "GIT", "repo": "https://example.com/requests", "events": [{"introduced": "0"}, {"fixed": "bd840450c0d1"}]}
         named = {"package": {"name": "requests", "ecosystem": "PyPI"}, "ranges": [commits]}
         self.answer = json.dumps({**ENTRY, "affected": [{"ranges": [commits]}, named]}).encode()
         exit_code, output = self.look_up("CVE-2018-18074")
         self.assertEqual(exit_code, 0)
         self.assertNotIn("bd840450c0d1", output)
         self.assertIn("no fixed version is listed", output)
+
+    def packages(self, *affected):
+        """The lines about packages, for an entry with these (name, events) pairs."""
+        self.answer = json.dumps({**ENTRY, "affected": [
+            {"package": {"name": name, "ecosystem": "npm"}, "ranges": [{"type": "SEMVER", "events": events}]}
+            for name, events in affected
+        ]}).encode()
+        exit_code, output = self.look_up("CVE-2018-18074")
+        self.assertEqual(exit_code, 0)
+        return [line for line in output.splitlines() if "package" in line]
+
+    def test_every_range_of_a_package_is_shown_with_its_start(self):
+        """Someone on 16.0.1 must not read "fixed in 15.4.8" and feel safe."""
+        ranges = [("15.0.0", "15.0.5"), ("15.1.0", "15.1.9"), ("15.2.0", "15.2.6"), ("15.3.0", "15.3.6"),
+                  ("15.4.0", "15.4.8"), ("15.5.0", "15.5.7"), ("16.0.0", "16.0.7")]
+        [line] = self.packages(*(("next", [{"introduced": a}, {"fixed": b}]) for a, b in ranges))
+        for first, fixed in ranges:
+            self.assertIn(f"from {first}, fixed in {fixed}", line)
+
+    def test_ranges_with_another_shape(self):
+        for events, words in (
+            ([{"introduced": "0"}, {"fixed": "2.0"}], "from the first version, fixed in 2.0"),
+            ([{"introduced": "1.0"}], "from 1.0, no fixed version is listed"),
+            ([{"introduced": "1.0"}, {"last_affected": "1.4"}], "from 1.0 up to and including 1.4"),
+            ([{"introduced": "1.0"}, {"fixed": "1.2"}, {"introduced": "2.0"}, {"fixed": "2.3"}],
+             "from 1.0, fixed in 1.2; from 2.0, fixed in 2.3"),
+            ([{"introduced": "1.0"}, {"introduced": "2.0"}, {"fixed": "2.3"}],
+             "from 1.0, no fixed version is listed; from 2.0, fixed in 2.3"),
+        ):
+            with self.subTest(events=events):
+                self.assertIn(words, self.packages(("next", events))[0])
+
+    def test_versions_without_a_range_are_shown(self):
+        self.answer = json.dumps({**ENTRY, "affected": [
+            {"package": {"name": "evil", "ecosystem": "npm"}, "versions": ["1.0.1", "1.0.2"]}
+        ]}).encode()
+        self.assertIn("1.0.1, 1.0.2", self.look_up("CVE-2018-18074")[1])
+
+    def test_packages_that_dont_fit_are_still_named(self):
+        lines = self.packages(*((f"part-{n}", [{"introduced": "0"}, {"fixed": "2.0"}]) for n in range(30)))
+        self.assertLess(len(lines), 15)
+        self.assertIn("20 more packages", lines[-1])
+        self.assertIn("part-29", lines[-1])
+
+    def test_entry_without_packages_is_completed_from_its_other_name(self):
+        """The CVE entry is what people paste, and it often names no package and no severity."""
+        short = {"id": "CVE-2018-18074", "details": "Short.", "aliases": ["PYSEC-2018-28", "GHSA-x84v-xcm2-53pg"],
+                 "affected": [{"ranges": [{"type": "GIT", "events": [{"fixed": "bd840450c0d1"}]}]}]}
+        self.answer = json.dumps(short).encode()
+        self.others = {"GHSA-x84v-xcm2-53pg": json.dumps(ENTRY).encode()}
+        exit_code, output = self.look_up("CVE-2018-18074")
+        self.assertEqual(exit_code, 0)
+        for words in ("details: Short.", "Insufficiently Protected", "HIGH", "requests", "fixed in 2.20.0",
+                      "GHSA-x84v-xcm2-53pg also says"):
+            self.assertIn(words, output)
+        self.assertEqual(output.count("details: "), 1, "what the first entry says isn't replaced or repeated")
+        self.assertEqual([path for path, _ in self.requests],
+                         ["/v1/vulns/CVE-2018-18074", "/v1/vulns/GHSA-x84v-xcm2-53pg"])
+
+    def test_other_name_that_cant_be_looked_up_is_said(self):
+        for answer in (404, 500, b"<html>"):
+            self.answer = json.dumps({"id": "CVE-2018-18074", "aliases": ["GHSA-x84v-xcm2-53pg"]}).encode()
+            self.others = {"GHSA-x84v-xcm2-53pg": answer}
+            with self.subTest(answer=answer):
+                exit_code, output = self.look_up("CVE-2018-18074")
+                self.assertEqual(exit_code, 0)
+                self.assertRegex(output, "names no package.*GHSA-x84v-xcm2-53pg couldn't be looked up")
+
+    def test_strange_other_name_is_never_sent(self):
+        self.answer = json.dumps({"id": "CVE-2018-18074", "aliases": ["../../query?x=1", 3, None]}).encode()
+        exit_code, output = self.look_up("CVE-2018-18074")
+        self.assertEqual((exit_code, len(self.requests)), (0, 1))
+        self.assertIn("names no package", output)
 
     def test_parts_that_are_missing_are_left_out(self):
         self.answer = json.dumps({**ENTRY, "summary": ""}).encode()

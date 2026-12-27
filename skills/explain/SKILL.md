@@ -29,7 +29,7 @@ Arguments: $ARGUMENTS
 Take every step that fits before you write anything.
 
 1. **Saved results**, for a finding or the whole scan. Call the Skill tool with `survol:recommend` and the arguments `show <id>`, or only `show`. What it prints is your source, not your answer: come back here for the next step. If there are no saved results, or the ID isn't in them, say that, offer to scan with `/survol:recommend`, and stop there. Don't guess what the finding might have been.
-2. **The official entry**, for a public ID that the user gives or the finding lists. The script sends that ID to osv.dev and nothing else. If there are many, read the one or two rated highest, and any other that you describe.
+2. **The official entry**, for a public ID that the user gives or the finding lists. The script sends that ID to osv.dev, or another public name of the same problem, and nothing else. If `python` isn't there, use `python3`. If there are many, read the one or two rated highest, and any other that you describe.
 
    ```
    python "${CLAUDE_SKILL_DIR}/scripts/look_up.py" <public id>
