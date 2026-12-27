@@ -11,7 +11,7 @@ If the user says that they have already replaced it, start at step 5.
 ## Before you answer
 
 1. `show <id>`: what it is, where it was found, and whether an ignored file still uses it.
-2. `swap <id> <VARIABLE>`: every file that still holds the value, what a script could replace there, what the code calls it, and which other files use that name. Without `--write` it changes nothing. If the code already has a name for it, run it again with that name in capitals.
+2. `swap <id> <VARIABLE>`: every file that still holds the value, what a script could replace there, what the code calls it, and which other files use that name. Without `--write` it changes nothing. If the code already has a name for it, run it again with that name in capitals. If it stops with exit code 2, it says why. Go on without it: ask the user which files use the key.
 3. What uses it: read the other files that `swap` named. The ones that hold the value stay closed. Don't search the project for the name or the secret yourself, because a search prints whole lines. To find deployment files and automatic checks, list file names only.
 
 ## The first answer
@@ -42,23 +42,27 @@ End your turn after every step and wait for the user.
 
 - what `swap` said it would change, word for word
 - the places it left to the user. For each, say what should stand there, and that the user makes that edit
+- the places where the same text may be something else, such as a user name. The user looks at each and changes only the ones that are the secret
+- that this change has no undo, because a copy of these files would keep the secret
 - `.gitignore`, if `git check-ignore .env` says that `.env` isn't ignored yet
 - how the program gets the variable. If nothing in the project reads `.env`, say how to set it instead. Code that runs in a visitor's browser can't keep any secret: say that a server has to make that call
 - the tests, with their warning. They may need the variable, so a made-up value for the test run is fine
 
-After the yes, run `swap <id> <VARIABLE> --write`. Make no copy of these files for an undo: it would keep the secret. If the user wants to go back later, change the code back by hand to read a new name, never the old value.
+After the yes, run `swap <id> <VARIABLE> --write`. Make no copy of these files. If the user wants to go back later, change the code back by hand to read a new name, never the old value.
 
 If `.env` itself was committed, add it to `.gitignore` and give the user the command that takes it out of git and leaves the file: `git rm --cached .env`.
 
 **Step 4. The user makes a new key and puts it in its place.** Suggest the fewest rights that the uses from step 1 need, and an end date. Name each place from step 1 and the exact line to fill in, such as `GITHUB_TOKEN=` in `.env`. Ask them to say when it is done.
 
-**Step 5. Is the old one dead?** Ask the user how they know: it is gone from the service's list, or a login with it fails. After they confirm, run `changed <id>`:
+**Step 5. Is the old one dead?** Ask the user how they know: it is gone from the service's list, or a login with it fails. After they confirm, run `changed <id>`. If GitHub reported the finding, there is no value to look for: the user closes the alert on GitHub instead, and then you run `recheck <id>`.
 
 | Exit code | What to do |
 |---|---|
 | 0 | Done. The finding is low from now on. Say what was looked at and what wasn't |
-| 1 | It names the files that still hold the old value. One that is in use needs the new value. An old log can be deleted by the user. Then run it again |
-| 2 | It couldn't look everywhere, or couldn't work out the old value. Pass on its words. The finding stays urgent |
+| 1 | It names the files that still hold the old value, and says which ones git keeps. For those, go back to step 3: **the new value never goes into a file that git keeps**. A file that git ignores needs the new value if it is in use. An old log or build can be deleted by the user. Then run it again |
+| 2 | It couldn't look everywhere, or couldn't work out the old value. Pass on its words. The finding stays as it is |
+
+If the user has looked at what is left and it is something else, or lies where Survol can't look, they can settle it themselves: offer to save the tier low with their own reason, as in "When the user disagrees with a tier" of `recommend`.
 
 Only the user's own words count as a confirmation. Never run `changed` because the steps are finished.
 
