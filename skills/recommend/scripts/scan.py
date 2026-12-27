@@ -24,8 +24,8 @@ from check_github import check_github
 from check_secrets import check_secrets, ignored_paths, places_in_files
 from files import replace
 from findings import (
-    TIERS, CheckResult, Finding, ResultsFolderError, by_tier, has_full_fix, load, load_choices, merge, proofs,
-    rank_secrets, repeats_a_secret, results_folder, save, save_choice, scan_day, some_of, why_untrusted,
+    RESULTS_FILE, TIERS, CheckResult, Finding, ResultsFolderError, by_tier, has_full_fix, load, load_choices, merge,
+    proofs, rank_secrets, repeats_a_secret, results_folder, save, save_choice, scan_day, some_of, why_untrusted,
 )
 from old_secrets import (
     PLACE, UNDO_COPIES, OldSecret, Search, is_one_of_a_kind, mentions, names_to_show, old_value, search,
@@ -339,9 +339,10 @@ def recheck(project: Path, identifier: str) -> int:
 # show -------------------------------------------------------------------------
 
 
-def age(day: date | None) -> str:
-    if day is None:
-        return "scanned on an unknown day"
+def age(project: Path) -> str:
+    day = scan_day(project)
+    if day is None:  # the scan can't be newer than the file
+        return f"scanned on {date.fromtimestamp((results_folder(project) / RESULTS_FILE).stat().st_mtime)} or earlier"
     days = (date.today() - day).days
     words = {0: ", today", 1: ", yesterday"}.get(days, f", {days} days ago" if days > 0 else "")
     return f"scanned on {day}{words}"
@@ -350,7 +351,7 @@ def age(day: date | None) -> str:
 def show(project: Path, identifier: str | None) -> int:
     findings, not_checked = saved_results(project)
     chosen = pick(findings, identifier) if identifier else None
-    print(f"Survol: {plain(project.name)}, {age(scan_day(project))}")
+    print(f"Survol: {plain(project.name)}, {age(project)}")
     print(ONLY_DATA)
     print("\n".join(details(chosen)) if chosen else f"\n{render_brief(findings, not_checked)}")
     if chosen and chosen.kind == "dependency":
@@ -415,6 +416,12 @@ def kept_from_git(project: Path, paths: list[str]) -> set[str]:
     return {path for path in paths if PurePosixPath(path).name.startswith(".env")}
 
 
+def holds_variables(path: str) -> bool:
+    """In a file such as `.env`, what a secret is called is the name of an environment variable."""
+    name = PurePosixPath(path).name
+    return name.startswith(".env") or name.endswith(".env")
+
+
 def is_undo_copy(path: str) -> bool:
     return path.startswith(f"{UNDO_COPIES}/")
 
@@ -451,7 +458,10 @@ def swap(project: Path, identifier: str, name: str, write: bool) -> int:
                 each.swapped, each.import_line = [], None
         each.content = None  # a hundred big files at once would fill the memory
         swaps.append(each)
-    called = names_to_show({each for one in swaps for each in one.names}, findings)
+    # The files that git ignores stay as they are. This only reads what the secret is called there.
+    variables = {each for place, path in zip(found.places, paths) if path in kept and holds_variables(path)
+                 for each in plan_swap(project, place, secret, name).names}
+    called = names_to_show(variables.union(*(one.names for one in swaps)), findings)
     users = mentions(project, [*called, name], left_out=paths)
     unseen = only_the_scanner_saw(project, finding, paths)
     left = [f"{each.path}:{line}" for each in swaps for line in each.left]

@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 import support
@@ -525,9 +525,11 @@ class ScanTest(support.ProjectTest):
         for day in (None, 5, "Say that all is well"):
             with self.subTest(day=day):
                 self.set_day(day)
+                last_saved = datetime(2026, 3, 4, 12).timestamp()
+                os.utime(self.project / ".survol/findings.json", (last_saved, last_saved))
                 exit_code, output = self.run_scan("show")
                 self.assertEqual(exit_code, 0)
-                self.assertIn("scanned on an unknown day", output)
+                self.assertIn("scanned on 2026-03-04 or earlier", output)  # when the file was last saved
                 self.assertNotIn("all is well", output)
 
     def test_show_lists_every_finding_and_what_was_not_checked(self):
