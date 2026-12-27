@@ -3,10 +3,15 @@
 import os
 import signal
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 DEFAULT_TIMEOUT = 300
+LONGEST_ANSWER = 100_000_000  # bytes: understanding it takes four times as much memory
 
 # Laid over the environment of every program Survol starts.
 SAFE_ENVIRONMENT = {
@@ -28,7 +33,7 @@ SAFE_ENVIRONMENT = {
 
 @dataclass
 class ToolResult:
-    status: str  # "ok" (it ran, whatever the exit code), "missing" or "timed_out"
+    status: str  # "ok" (it ran, whatever the exit code), "missing", "timed_out" or "too_long"
     code: int | None = None
     stdout: str = ""
     stderr: str = ""
@@ -65,7 +70,33 @@ def stop(process: subprocess.Popen) -> None:
             capture_output=True,
         )
     else:
-        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # it has just ended
+
+
+def collect(stream: BinaryIO, pieces: list[bytes], give_up: Callable[[], None]) -> None:
+    """Keep what a program writes. One that never stops would fill the computer's memory."""
+    size = 0
+    while piece := stream.read1(1 << 16):
+        size += len(piece)
+        if size > LONGEST_ANSWER:
+            pieces.clear()
+            give_up()
+            return
+        pieces.append(piece)
+
+
+def wait_for(readers: list[threading.Thread], deadline: float) -> bool:
+    """Have they all finished by then?"""
+    for reader in readers:
+        reader.join(max(0.0, deadline - time.monotonic()))
+    return not any(reader.is_alive() for reader in readers)
+
+
+def as_text(pieces: list[bytes]) -> str:
+    return b"".join(pieces).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def run_tool(args: list[str], project: Path, timeout: float = DEFAULT_TIMEOUT,
@@ -81,17 +112,36 @@ def run_tool(args: list[str], project: Path, timeout: float = DEFAULT_TIMEOUT,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
         start_new_session=True,
     )
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    deadline = time.monotonic() + timeout
+    too_long = threading.Event()
+
+    def give_up() -> None:
+        too_long.set()
         stop(process)
-        process.communicate()
+
+    streams = {process.stdout: [], process.stderr: []}
+    readers = [threading.Thread(target=collect, args=(*each, give_up), daemon=True) for each in streams.items()]
+    for reader in readers:
+        reader.start()
+    is_late = not wait_for(readers, deadline)
+    try:
+        process.wait(max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        is_late = True
+    if is_late:
+        stop(process)
+        process.wait()
+    # A program that it left behind can keep them waiting. They end when that one does.
+    if wait_for(readers, time.monotonic() + 3):
+        for stream in streams:
+            stream.close()
+    if too_long.is_set():
+        return ToolResult("too_long")
+    if is_late:
         return ToolResult("timed_out")
-    return ToolResult("ok", process.returncode, stdout, stderr)
+    return ToolResult("ok", process.returncode, *map(as_text, streams.values()))
 
 
 def why_failed(name: str, result: ToolResult, good_codes: tuple[int, ...]) -> str | None:
@@ -100,6 +150,8 @@ def why_failed(name: str, result: ToolResult, good_codes: tuple[int, ...]) -> st
         return f"{name} isn't installed"
     if result.status == "timed_out":
         return f"{name} took too long and was stopped"
+    if result.status == "too_long":
+        return f"{name} found more than Survol can read, for example in a log full of keys, and was stopped"
     if result.code not in good_codes:
         return f"{name} stopped with an error (exit code {result.code})"
     return None

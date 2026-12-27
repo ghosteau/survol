@@ -7,9 +7,8 @@ from importlib import metadata
 from pathlib import Path
 
 from files import project_files, relative, site_packages_in
-from findings import CheckResult, Finding, brought_in_by, pinned_in
+from findings import CheckResult, Finding, brought_in_by, pinned_in, some_of
 from manifests import PYTHON_MANIFESTS, Asked, find_manifests, is_requirements_file
-from suppressions import some_of
 from tools import ToolResult, run_tool, why_failed
 from versions import highest, normal, smallest_fix, version_key
 

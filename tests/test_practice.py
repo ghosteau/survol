@@ -3,12 +3,14 @@
     SURVOL_REAL_SCANNERS=1 python -m unittest discover -s tests -p test_practice.py
 """
 
+import base64
 import contextlib
 import io
 import json
 import os
 import shutil
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import support
@@ -102,6 +104,36 @@ class PracticeTest(support.ProjectTest):
             run("scan")
             self.assertEqual((leak().id, leak().tier), (identifier, tier))
         self.assertNotIn(key, output.getvalue())
+
+    def test_changed_looks_where_only_the_scanner_can(self):
+        """A key can hide in an archive or behind base64, where a search for its letters finds nothing."""
+        key = support.fake_key()
+        practice.write(self.project, {".gitignore": "build/\n", "config.py": f'TOKEN = "{key}"\n'})
+        self.commit_all()
+        practice.write(self.project, {"config.py": "TOKEN = None\n"})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            scan.main(["scan", str(self.project)])
+            [finding] = [f for f in load(self.project)[0] if f.kind == "secret"]
+            (self.project / "build").mkdir()
+            with zipfile.ZipFile(self.project / "build" / "app.jar", "w", zipfile.ZIP_DEFLATED) as jar:
+                jar.writestr("settings.properties", "filler=1\n" * 50 + f"token={key}\n")
+            encoded = base64.b64encode(key.encode()).decode()
+            practice.write(self.project, {"build/secret.yml": f"data:\n  token: {encoded}\n"})
+            self.assertEqual(scan.main(["changed", str(self.project), finding.id]), 1)
+        for place in ("- build/app.jar!settings.properties:51\n", "- build/secret.yml:2\n"):
+            self.assertIn(place, output.getvalue())
+        self.assertNotIn(key, output.getvalue())
+
+    def test_word_that_is_also_the_user_name_stays_the_user_name(self):
+        word = "postgres"
+        practice.write(self.project, {"settings.py": f'DB_USER = "{word}"\nDB_PASSWORD = "{word}"\n'})
+        with contextlib.redirect_stdout(io.StringIO()):
+            scan.main(["scan", str(self.project)])
+            [finding] = [f for f in load(self.project)[0] if f.kind == "secret"]
+            self.assertEqual(scan.main(["swap", str(self.project), finding.id, "DB_PASSWORD", "--write"]), 1)
+        self.assertEqual((self.project / "settings.py").read_text(encoding="utf-8"),
+                         f'import os\n\nDB_USER = "{word}"\nDB_PASSWORD = os.environ["DB_PASSWORD"]\n')
 
     def test_recheck_only_says_gone_after_a_real_fix(self):
         gone, still_there, could_not_check = 0, 1, 2

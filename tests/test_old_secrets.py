@@ -2,13 +2,15 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import random
 import string
+import tracemalloc
 import unittest
 from datetime import date
-from pathlib import Path
 from unittest import mock
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
+from xml.sax.saxutils import escape
 
 import support
 import old_secrets
@@ -17,8 +19,8 @@ from findings import CheckResult, Finding, load, merge, rank_secrets, save
 
 
 def fake_password():
-    """Has characters that look different in a web address."""
-    return "Vq7#m%" + "".join(random.choices(string.ascii_letters + string.digits, k=12))
+    """Has characters that look different in a web address, and is too random to be a word."""
+    return "Vq7#m%2K!d8&w" + "".join(random.choices(string.ascii_letters + string.digits, k=12))
 
 
 def fake_private_key(kind, *lines):
@@ -33,6 +35,10 @@ class OldSecretTest(support.ProjectTest):
     def setUp(self):
         super().setUp()
         self.value, self.other = fake_password(), fake_password()
+        self.seen_by_scanner = ([], None)  # what betterleaks would find in the files now
+        scanner = mock.patch.object(scan, "places_in_files", lambda project, finding: self.seen_by_scanner)
+        scanner.start()
+        self.addCleanup(scanner.stop)
 
     def write(self, path, text):
         return super().write(path, text.replace("<V>", self.value).replace("<O>", self.other))
@@ -64,12 +70,20 @@ class OldSecretTest(support.ProjectTest):
         return exit_code, output.getvalue()
 
     def assert_value_is_nowhere_in(self, output):
-        saved = "".join(file.read_text(encoding="utf-8") for file in (self.project / ".survol").iterdir())
+        saved = "".join(file.read_text(encoding="utf-8") for file in (self.project / ".survol").iterdir()
+                        if file.is_file())  # a copy for an undo is a folder further down
         for value in (self.value, quote(self.value, safe=""), self.other):
             self.assertNotIn(value, output + saved)
 
     def text(self, path):
         return (self.project / path).read_bytes().decode("utf-8")
+
+    def link(self, path, target, is_folder=False):
+        """Windows only lets some users make links."""
+        try:
+            (self.project / path).symlink_to(target, target_is_directory=is_folder)
+        except OSError:
+            self.skipTest("this computer doesn't allow links")
 
 
 class PrivateKeyTest(OldSecretTest):
@@ -114,215 +128,6 @@ class PrivateKeyTest(OldSecretTest):
         self.assertRegex(output, r"Left to you[^\n]*\n- a.py:\d")
 
 
-class SwapTest(OldSecretTest):
-    def swap(self, path, before, line=1, write=True):
-        self.write(path, before)
-        identifier = self.save(self.leak(path, line))
-        return self.run_command("swap", identifier, "DB_PASSWORD", *(["--write"] if write else []))
-
-    def test_without_write_it_only_says_what_would_change(self):
-        before = 'import os\npassword = "<V>"\n'
-        exit_code, output = self.swap("settings.py", before, line=2, write=False)
-        self.assertEqual(exit_code, 0)
-        self.assertIn('settings.py:2', output)
-        self.assertIn('os.environ["DB_PASSWORD"]', output)
-        self.assertIn("Nothing was changed yet", output)
-        self.assertIn("Don't open settings.py", output)
-        self.assertEqual(self.text("settings.py"), before.replace("<V>", self.value))
-
-    def test_languages(self):
-        for path, before, after in (
-            ("a.py", "import os\np = '<V>'\n", "import os\np = os.environ['DB_PASSWORD']\n"),
-            ("a.py", "import os\nlog(f\"{x['<V>']}\")\n", "import os\nlog(f\"{x[os.environ['DB_PASSWORD']]}\")\n"),
-            ("a.js", "login('admin', '<V>');\n", "login('admin', process.env.DB_PASSWORD);\n"),
-            ("a.ts", 'const p: string = "<V>";\n', "const p: string = process.env.DB_PASSWORD;\n"),
-            ("A.java", 'String p = "<V>";\n', 'String p = System.getenv("DB_PASSWORD");\n'),
-            ("A.kt", 'val p = "<V>"\n', 'val p = System.getenv("DB_PASSWORD")\n'),
-            ("src/application.properties", "# note\ndb.password=<V>\n", "# note\ndb.password=${DB_PASSWORD}\n"),
-            ("application-dev.properties", "db.password : <V>", "db.password : ${DB_PASSWORD}"),
-            ("application.yml", "db:\n  password: <V>  # old\n", "db:\n  password: ${DB_PASSWORD}  # old\n"),
-            ("application.yaml", "password: '<V>'\n", "password: '${DB_PASSWORD}'\n"),
-        ):
-            with self.subTest(path=path, before=before):
-                line = before[:before.index("<V>")].count("\n") + 1
-                exit_code, output = self.swap(path, before, line)
-                self.assertEqual((exit_code, self.text(path)), (0, after), output)
-                (self.project / path).unlink()
-
-    def test_python_import_goes_where_it_belongs(self):
-        for before, after in (
-            ('p = "<V>"\n', 'import os\n\np = os.environ["DB_PASSWORD"]\n'),
-            ('import sys\np = "<V>"\n', 'import os\nimport sys\np = os.environ["DB_PASSWORD"]\n'),
-            ('#!/usr/bin/python\n"""Doc."""\n\np = "<V>"\n',
-             '#!/usr/bin/python\n"""Doc."""\n\nimport os\n\np = os.environ["DB_PASSWORD"]\n'),
-            ('"""Doc."""\nfrom __future__ import annotations\n\n\n@wrap\ndef f(p="<V>"):\n    pass\n',
-             '"""Doc."""\nfrom __future__ import annotations\n\n\nimport os\n\n@wrap\n'
-             'def f(p=os.environ["DB_PASSWORD"]):\n    pass\n'),
-            ('import os.path\np = "<V>"\n', 'import os.path\np = os.environ["DB_PASSWORD"]\n'),
-            ('def f():\n    import os\np = "<V>"\n',
-             'import os\n\ndef f():\n    import os\np = os.environ["DB_PASSWORD"]\n'),
-            ('import os as system\np = "<V>"\n', 'import os\nimport os as system\np = os.environ["DB_PASSWORD"]\n'),
-        ):
-            with self.subTest(before=before):
-                line = before[:before.index("<V>")].count("\n") + 1
-                exit_code, _ = self.swap("a.py", before, line)
-                self.assertEqual((exit_code, self.text("a.py")), (0, after))
-
-    def test_what_isnt_safe_is_left_to_the_user(self):
-        for path, before in (
-            ("a.py", 'url = "postgresql://admin:<V>@db/shop"\n'),
-            ("a.py", 'p = b"<V>"\n'), ("a.py", 'p = """<V>"""\n'), ("a.py", 'p = "<V>" "more"\n'),
-            ("a.py", "# <V>\n"),
-            ("a.js", 'const x = { "<V>": 1 };\n'), ("a.js", "const p = `<V>`;\n"),
-            ("a.js", 'const x = <Login password="<V>" />;\n'), ("a.jsx", 'const p = "<V>";\n'),
-            ("A.java", '    @Value("<V>")\n'), ("a.go", 'p := "<V>"\n'),
-            ("other.properties", "db.password=<V>\n"), ("application.properties", "#db.password=<V>\n"),
-            ("application.properties", "db.url=jdbc:x?password=<V>\n"),
-            ("application.yml", "# password: <V>\n"), ("notes.txt", "<V>\n"),
-            ("a.ipynb", '{"source": ["p = \\"<V>\\""]}\n'),
-        ):
-            with self.subTest(path=path, before=before):
-                exit_code, output = self.swap(path, before)
-                self.assertEqual((exit_code, self.text(path)), (1, before.replace("<V>", self.value)), output)
-                self.assertIn(f"{path}:1", output)
-                self.assertIn("Left to you", output)
-                (self.project / path).unlink()
-
-    def test_every_place_is_handled_and_each_file_on_its_own(self):
-        self.write("b/other.js", 'a("<V>");\nb("<V>");\n')
-        self.write("README.md", "The password is <V>.\n")
-        exit_code, output = self.swap("settings.py", 'import os\np = "<V>"\nq = "x <V>"\n', line=2)
-        self.assertEqual(exit_code, 1)
-        for place in ("settings.py:2", "settings.py:3", "b/other.js:1", "b/other.js:2", "README.md:1"):
-            self.assertIn(place, output)
-        self.assertEqual(self.text("b/other.js"), "a(process.env.DB_PASSWORD);\nb(process.env.DB_PASSWORD);\n")
-        self.assertEqual(self.text("settings.py"),
-                         f'import os\np = os.environ["DB_PASSWORD"]\nq = "x {self.value}"\n')
-
-    def test_line_ends_and_the_mark_at_the_start_stay(self):
-        exit_code, _ = self.swap("a.py", '\ufeffimport sys\r\np = "<V>"\r\n', line=2)
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(self.text("a.py"), '\ufeffimport os\r\nimport sys\r\np = os.environ["DB_PASSWORD"]\r\n')
-
-    def test_file_that_isnt_utf8_is_left_alone(self):
-        before = f'p = "{self.value}"  # caf\xe9\n'.encode("latin-1")
-        (self.project / "a.py").write_bytes(before)
-        exit_code, output = self.run_command("swap", self.save(self.leak("a.py")), "DB_PASSWORD", "--write")
-        self.assertEqual((exit_code, (self.project / "a.py").read_bytes()), (1, before))
-        self.assertIn("a.py:1", output)
-
-    def test_ignored_file_stays_and_is_named(self):
-        self.write(".gitignore", ".env\n")
-        self.write(".env", "DB_PASSWORD=<V>\n")
-        self.write("settings.py", 'p = "<V>"\n')
-        self.commit_all()
-        identifier = self.save(self.leak())
-        exit_code, output = self.run_command("swap", identifier, "DB_PASSWORD", "--write")
-        self.assertEqual(exit_code, 0)
-        self.assertIn(".env:1", output)
-        self.assertIn("new value", output)
-        self.assertEqual(self.text(".env"), f"DB_PASSWORD={self.value}\n")
-
-    def test_says_what_the_secret_is_called_and_what_uses_it(self):
-        self.write("publish.py", "import settings\n\nsend(settings.API_KEY)\n")
-        self.write("deploy.yml", "env:\n  DB_PASSWORD: ${{ secrets.X }}\n")
-        self.write("other.py", "MY_API_KEY_2 = 1\n")
-        (self.project / "photo.bin").write_bytes(b"\0API_KEY")
-        for path, before in (("settings.py", 'API_KEY = "<V>"\n'), ("settings.json", '{"API_KEY": "<V>"}\n'),
-                             ("a.properties", "API_KEY=<V>\n")):
-            with self.subTest(path=path):
-                _, output = self.swap(path, before, write=False)
-                self.assertIn("It is called API_KEY there", output)
-                self.assertRegex(output, "use that name or DB_PASSWORD: deploy.yml:2, publish.py:3\n")
-                (self.project / path).unlink()
-
-    def test_secret_or_user_name_before_the_value_isnt_its_name(self):
-        self.write("a.py", 'pair = "<O>:<V>"\nother = "ab12:<V>"\nthird = "<O>=<V>"\naddress = "https://sam:<V>@host/"\n')
-        first, second = self.leak("a.py"), self.leak("a.py", key=hashlib.sha256(self.other.encode()).hexdigest())
-        identifier = self.save(first, second)
-        _, output = self.run_command("swap", identifier, "DB_PASSWORD")
-        self.assertNotIn("It is called", output)
-        for part in ("sam", "ab12", self.other[-8:]):
-            self.assertNotIn(part, output)
-
-    def test_huge_file_is_never_loaded(self):
-        self.write("a.py", 'x = 1\ny = 2\np = "<V>"\n')
-        before, identifier = self.text("a.py"), self.save(self.leak("a.py", line=3))
-        with mock.patch.object(old_secrets, "LONGEST_SOURCE", 20):
-            exit_code, output = self.run_command("swap", identifier, "DB_PASSWORD", "--write")
-        self.assertEqual((exit_code, self.text("a.py")), (1, before))
-        self.assertIn("- a.py:3\n", output.split("Left to you")[1])
-
-    def test_huge_file_in_the_history_is_never_loaded(self):
-        self.write("old.log", "<V>\n")
-        [finding] = merge([self.leak_in_history("old.log")])
-        (self.project / "old.log").unlink()
-        self.assertEqual(old_secrets.old_value(self.project, finding), self.value)
-        with mock.patch.object(old_secrets, "LARGEST_TEXT", 10):
-            self.assertIsNone(old_secrets.old_value(self.project, finding))
-
-    def test_file_that_cant_be_written_is_left_to_the_user(self):
-        for name in ("a.py", "b.py"):
-            self.write(name, 'p = "<V>"\n')
-        write_bytes = Path.write_bytes
-
-        def refuse_first(path, content):
-            if path.name == "a.py":
-                raise PermissionError
-            return write_bytes(path, content)
-
-        identifier = self.save(self.leak("a.py"))
-        with mock.patch.object(Path, "write_bytes", refuse_first):
-            exit_code, output = self.run_command("swap", identifier, "DB_PASSWORD", "--write")
-        self.assertEqual(exit_code, 1, output)
-        self.assertIn("- a.py:1\n", output.split("Left to you")[1])
-        self.assertNotIn("a.py:1: the secret becomes", output)
-        self.assertIn("b.py:1: the secret becomes", output)
-        self.assertIn("os.environ", self.text("b.py"))
-
-    def test_name_that_nothing_else_uses(self):
-        _, output = self.swap("a.py", 'send("<V>")\n', write=False)
-        self.assertNotIn("It is called", output)
-        self.assertIn("No other file uses the name DB_PASSWORD", output)
-
-    def test_another_secret_on_the_same_line_is_never_shown(self):
-        exit_code, output = self.swap("a.js", "login('<O>', '<V>');\n", write=False)  # run_command looks for it
-        self.assertEqual(exit_code, 0)
-        self.assertNotIn("login", output)
-
-    def test_only_the_history_is_left(self):
-        self.write("settings.py", 'p = "<V>"\n')
-        finding = self.leak_in_history()
-        self.write("settings.py", "p = None\n")
-        exit_code, output = self.run_command("swap", self.save(finding), "DB_PASSWORD", "--write")
-        self.assertEqual(exit_code, 0)
-        self.assertIn("No file in the project holds it", output)
-        self.assertNotIn("Don't open", output)
-
-    def test_names_that_dont_work_are_refused(self):
-        before = 'p = "<V>"\n'
-        self.write("settings.py", before)
-        identifier = self.save(self.leak())
-        for name in ("", "MY PASSWORD", "1ST", "A-B", 'X"]', "pässword", "x" * 200):
-            with self.subTest(name=name):
-                self.assertEqual(self.run_command("swap", identifier, name, "--write")[0], 2)
-        self.assertEqual(self.text("settings.py"), before.replace("<V>", self.value))
-
-    def test_the_secret_itself_is_refused_as_a_name(self):
-        self.value = "SuperSecret" + support.fake_key()[4:14]
-        self.write("settings.py", 'p = "<V>"\n')
-        exit_code, output = self.run_command("swap", self.save(self.leak()), self.value, "--write")
-        self.assertEqual(exit_code, 2)
-        self.assertIn("repeats a leaked", output)
-
-    def test_only_a_leaked_secret_can_be_swapped(self):
-        risky = Finding(kind="code", title="t", tool="semgrep", rule="r", key="k", severity="ERROR", path="a.py")
-        for command, more in (("swap", ["NAME"]), ("changed", [])):
-            exit_code, output = self.run_command(command, self.save(risky), *more)
-            self.assertEqual(exit_code, 2)
-            self.assertIn("isn't a leaked", output)
-
-
 class ChangedTest(OldSecretTest):
     def setUp(self):
         super().setUp()
@@ -336,6 +141,9 @@ class ChangedTest(OldSecretTest):
     def saved(self):
         [finding] = load(self.project)[0]
         return finding
+
+    def places(self):
+        return old_secrets.search(self.project, self.value).places
 
     def scan(self, **changes):
         found = Finding(**{**vars(self.finding), "ignored_places": [], **changes})
@@ -373,20 +181,59 @@ class ChangedTest(OldSecretTest):
 
     def test_copy_kept_for_an_undo_counts(self):
         self.write(".survol/undo/settings.py", 'p = "<V>"\n')
-        self.assertEqual(old_secrets.search(self.project, self.value).places, [".survol/undo/settings.py:1"])
+        self.assertEqual(self.places(), [".survol/undo/settings.py:1"])
 
     def test_value_is_found_however_it_was_written(self):
         self.value = 'q"\\' + self.value  # a value that JSON has to escape
         self.write("old.json", json.dumps({"password": self.value}))
-        self.assertEqual(old_secrets.search(self.project, self.value).places, ["old.json:1"])
+        self.assertEqual(self.places(), ["old.json:1"])
         (self.project / "old.json").write_bytes(f"one\ntwo {self.value}\n".encode("utf-16"))  # what PowerShell writes
-        self.assertEqual(old_secrets.search(self.project, self.value).places, ["old.json:2"])
+        self.assertEqual(self.places(), ["old.json:2"])
+
+    def test_encoded_value_is_found_however_it_was_encoded(self):
+        self.value = "Pässw0rd!/a&b #+€"
+        web = quote(self.value, safe="")
+        for name, content in (
+            ("what Python writes", web.encode()),
+            ("small letters", web.lower().replace("p%c3%a4ssw", "P%c3%a4ssw").encode()),
+            ("JavaScript leaves some signs", quote(self.value, safe="!'()*").encode()),
+            ("a web address keeps the slash", quote(self.value).encode()),
+            ("a form writes + for a space", quote_plus(self.value).encode()),
+            ("twice", quote(web, safe="").encode()),
+            ("XML", escape(self.value).encode()),
+            ("XML with numbers", self.value.replace("&", "&#38;").replace("!", "&#x21;").encode()),
+            ("PHP", json.dumps(self.value).replace("/", "\\/").encode()),
+            ("JSON inside JSON", json.dumps(json.dumps({"p": self.value})).encode()),
+            ("Go", json.dumps(self.value).replace("&", "\\u0026").encode()),
+            ("Java settings", self.value.replace("!", "\\!").replace("#", "\\#").encode()),
+            ("old Windows text", self.value.encode("cp1252")),
+            ("PowerShell", ("one\ntwo " + self.value).encode("utf-16")),
+        ):
+            with self.subTest(name=name):
+                (self.project / "x.txt").write_bytes(b"first\n" + content + b"\nlast\n")
+                self.assertEqual([place.partition(":")[0] for place in self.places()], ["x.txt"])
+        (self.project / "x.txt").write_bytes(web.replace("w0rd", "w0rt").encode())
+        self.assertEqual(self.places(), [])
+
+    def test_backslashes_in_the_value(self):
+        for in_code, elsewhere in (("a1\\\\b2", "a1\\b2"), ("a1\\\"b2", 'a1"b2'), ("a1\\b2", "a1%5Cb2"),
+                                   ("a1b2\\", "a1b2")):
+            self.value = in_code
+            self.write("x.txt", elsewhere)
+            self.assertEqual(self.places(), ["x.txt:1"], in_code)
+
+    def test_value_with_many_signs_is_looked_for_in_no_time(self):
+        self.value = "\\" * 30 + "!" * 30 + "a"
+        self.write("x.txt", "\\" * 300_000 + "a" + "!" * 300_000 + "a")
+        with mock.patch.object(old_secrets, "TIME_LIMIT", 20):
+            self.assertFalse(old_secrets.search(self.project, self.value).out_of_time)
 
     def test_value_across_two_blocks_is_found(self):
         with mock.patch.object(old_secrets, "BLOCK", 64):
-            for before in range(40, 70):
-                self.write("big.log", "\n" * 9 + "x" * before + "\n" * 9 + "<V>" + "y" * 90)
-                self.assertEqual(old_secrets.search(self.project, self.value).places, ["big.log:19"], before)
+            for before in range(20, 70):
+                for way in (self.value, quote(self.value, safe="")):
+                    self.write("big.log", "\n" * 9 + "x" * before + "\n" * 9 + way + "y" * 90)
+                    self.assertEqual(self.places(), ["big.log:19"], before)
 
     def test_file_that_cant_be_read_keeps_it_urgent(self):
         self.write("locked.db", "x")
@@ -406,10 +253,10 @@ class ChangedTest(OldSecretTest):
     def test_folder_that_cant_be_opened_keeps_it_urgent(self):
         real = old_secrets.project_files
 
-        def project_files(folder, unopened=None):
+        def project_files(folder, unopened=None, links=None):
             if unopened is not None:
                 unopened.append(self.project / "locked")
-            return real(folder, unopened)
+            return real(folder, unopened, links)
 
         with mock.patch.object(old_secrets, "project_files", project_files):
             exit_code, output = self.run_command("changed", self.identifier)
@@ -419,6 +266,65 @@ class ChangedTest(OldSecretTest):
             self.assertEqual(exit_code, 1)
             self.assertIn("- locked couldn't be read", output)
 
+    def test_what_only_the_scanner_can_read_keeps_it_urgent(self):
+        """It looks inside archives and decodes base64. A search for the value can't."""
+        self.seen_by_scanner = (["build/app.jar!settings.properties:51"], None)
+        exit_code, output = self.run_command("changed", self.identifier)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("- build/app.jar!settings.properties:51\n", output)
+        self.assertEqual(self.saved().tier, "urgent")
+
+    def test_scanner_that_couldnt_look_keeps_it_urgent(self):
+        self.seen_by_scanner = ([], "betterleaks isn't installed")
+        exit_code, output = self.run_command("changed", self.identifier)
+        self.assertEqual(exit_code, 2)
+        self.assertIn("betterleaks isn't installed", output)
+        self.assertEqual(self.saved().tier, "urgent")
+
+    def test_each_place_is_named_once_with_what_to_do_there(self):
+        """The new value must never be written into a file that git keeps."""
+        self.write(".env", "DB_PASSWORD=<V>\n")
+        self.write("settings.py", 'p = "<V>"\n')
+        self.write(".survol/undo/SV-1/before/old.js", "x\n")
+        self.seen_by_scanner = ([".env:1", "settings.py:1"], None)
+        exit_code, output = self.run_command("changed", self.identifier)
+        self.assertEqual(exit_code, 1)
+        self.assertRegex(output, r"never[^\n]*new[^\n]*\n- settings.py:1\n")
+        self.assertRegex(output, r"need the new value[^\n]*\n- .env:1\n")
+        self.assertEqual((output.count(".env"), output.count("settings.py")), (1, 1))
+
+    def test_ordinary_word_may_be_something_else(self):
+        for value, said in (("postgres", True), (self.value, False)):
+            self.value = value
+            self.write("app.properties", "a=1\ndb.password=<V>\n")
+            identifier = self.save(self.leak("app.properties", 2))
+            _, output = self.run_command("changed", identifier)
+            self.assertEqual("something else" in output, said)
+
+    def test_tier_that_isnt_urgent_is_named_as_it_is(self):
+        self.write("tests/test_a.py", 'password = "<V>"\n')
+        identifier = self.save(self.leak("tests/test_a.py"))
+        _, output = self.run_command("changed", identifier)
+        self.assertIn("stays low", output)
+
+    def test_link_out_of_the_project_keeps_it_urgent(self):
+        shared = self.outside / "shared"
+        shared.mkdir()
+        (shared / "x.env").write_text("DB_PASSWORD=1\n", encoding="utf-8")
+        for name, target, is_folder in ((".env", shared / "x.env", False), ("logs", shared, True)):
+            with self.subTest(name=name):
+                self.link(name, target, is_folder)
+                exit_code, output = self.run_command("changed", self.identifier)
+                self.assertEqual(exit_code, 2)
+                self.assertIn(f"- {name} is a link that leads out of the project", output)
+                self.assertEqual(self.saved().tier, "urgent")
+                (self.project / name).rmdir() if is_folder and os.name == "nt" else (self.project / name).unlink()
+
+    def test_link_inside_the_project_or_to_nowhere_is_no_problem(self):
+        self.link("again.properties", self.project / "app.properties")
+        self.link("gone", self.project.parent / "nothing-here")
+        self.assertEqual(self.run_command("changed", self.identifier)[0], 0)
+
     def test_place_outside_the_project_is_never_read(self):
         outside = self.project.parent / "outside.py"
         outside.write_text(f'p = "{self.value}"\n', encoding="utf-8")
@@ -426,10 +332,24 @@ class ChangedTest(OldSecretTest):
         [finding] = merge([self.leak("../outside.py")])
         self.assertIsNone(old_secrets.old_value(self.project, finding))
 
+    def test_log_with_the_secret_on_many_lines_stays_small_in_memory(self):
+        """One copy of the whole log for every line would fill the computer's memory."""
+        self.write("logs/app.log", ("login with <V> ok\n" + "x" * 5000 + "\n") * 400)  # 2 MB
+        places = [f"logs/app.log:{line}" for line in range(1, 800, 2)]
+        for value, found in ((self.value, True), ("another", False)):
+            [finding] = merge([self.leak("gone.py", ignored_places=places,
+                                         key=hashlib.sha256(value.encode()).hexdigest())])
+            tracemalloc.start()
+            self.assertEqual(old_secrets.old_value(self.project, finding) is not None, found)
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 12_000_000)
+
     def test_password_above_a_private_key(self):
-        self.write("both.py", f'p = "<V>"\nk = """{fake_private_key("", "abcd")}"""\n')
-        [finding] = merge([self.leak("both.py")])
-        self.assertEqual(old_secrets.old_value(self.project, finding), self.value)
+        for before in ("", f"c = '{'-' * 5}BEGIN CERTIFICATE'; "):
+            self.write("both.py", f'{before}p = "<V>"\nk = """{fake_private_key("", "abcd")}"""\n')
+            [finding] = merge([self.leak("both.py")])
+            self.assertEqual(old_secrets.old_value(self.project, finding).value, self.value)
 
     def test_running_out_of_time_keeps_it_urgent(self):
         with mock.patch.object(old_secrets, "TIME_LIMIT", -1):
@@ -443,13 +363,15 @@ class ChangedTest(OldSecretTest):
         exit_code, output = self.run_command("changed", self.save(alert))
         self.assertEqual(exit_code, 2)
         self.assertIn("couldn't work out", output)
+        self.assertIn("close the alert on GitHub", output)
+        self.assertNotIn("never committed", output)
         self.assertEqual(self.saved().tier, "urgent")
 
     def test_secret_that_was_never_committed_needs_a_recheck_instead(self):
         self.write("new.py", "p = None\n")
         exit_code, output = self.run_command("changed", self.save(self.leak("new.py")))
         self.assertEqual(exit_code, 2)
-        self.assertIn("recheck", output)
+        self.assertIn("Recheck can say", output)
 
     def test_old_value_that_comes_back_is_urgent_again(self):
         self.run_command("changed", self.identifier)

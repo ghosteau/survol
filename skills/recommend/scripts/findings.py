@@ -63,7 +63,7 @@ class Finding:
     in_history: bool = False
     other_places: list[str] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)  # path, line, commit, date: the oldest commit for each path
-    ignored_places: list[str] = field(default_factory=list)  # git ignores these files, and they use the same secret
+    ignored_places: list[str] = field(default_factory=list)  # "path:line" in files that git ignores, which use it too
     id: str = ""
     start_tier: str = ""
     tier: str = ""
@@ -79,6 +79,11 @@ class CheckResult:
     complete: bool = True  # False when the scanner didn't run, or not fully
     checked: set[str] = field(default_factory=set)  # what the scanner really read, see `proofs`
     facts: list[str] = field(default_factory=list)  # about the project, useful for ranking
+
+
+def some_of(names: list[str], shown: int = 3) -> str:
+    rest = len(names) - shown
+    return ", ".join(names[:shown]) + (f" and {rest} more" if rest > 0 else "")
 
 
 def brought_in_by(path: str) -> str:
@@ -172,7 +177,9 @@ def join_places(first: Finding, second: Finding) -> None:
     first.other_places = [path for path in dict.fromkeys(files) if path != first.path]
     known = {sighting["path"] for sighting in first.history}
     first.history += [sighting for sighting in second.history if sighting["path"] not in known]
-    first.ignored_places += [place for place in second.ignored_places if place not in first.ignored_places]
+    # One line for each file: a log can hold a key in a million lines.
+    named = {place.rpartition(":")[0] for place in first.ignored_places}
+    first.ignored_places += [place for place in second.ignored_places if place.rpartition(":")[0] not in named]
     if is_generic(first) and not is_generic(second):
         first.rule, first.title = second.rule, second.title
 
@@ -240,7 +247,7 @@ def rank_secrets(findings: list[Finding]) -> None:
             finding.reason = ("It was committed, and git keeps every version of a file" if finding.in_history
                               else "It is in a file that git doesn't ignore")
             if finding.ignored_places:
-                finding.reason += f". {', '.join(finding.ignored_places)} still uses it"
+                finding.reason += f". {some_of(finding.ignored_places)} still uses it"
         elif all(TEST_WORDS & words_of(path) for path in paths):
             finding.tier, finding.plain_title = "low", f"{what.capitalize()} written in a test"
             finding.reason = "Only tests hold it, so it is probably made up. Judged by the place, without reading it"
@@ -256,14 +263,14 @@ def possible_values(text: str) -> Iterator[str]:
     """Every part of a text that could be a password or a key."""
     for key in PRIVATE_KEY.findall(text):
         yield from (key, key.replace("\n", "\r\n"))
-    for word in text.split():
+    # One at a time: all of them together can take more memory than there is.
+    for word in (match[0] for match in re.finditer(r"\S+", text)):
         if len(word) > LONG_WORD:  # every start with every end would take long, and one could fit an ID by chance
             for quote in "\"'`":
-                yield from (part.rstrip("\\") for part in word.split(quote))
+                yield from (match[0].rstrip("\\") for match in re.finditer(f"[^{quote}]+", word))
             continue
         starts = [0, *(match.end() for match in re.finditer(r"[\"'`(<\[{=:,;@&|]", word))]
         ends = [len(word), *(match.start() for match in re.finditer(r"[\"'`)>\]},;.:@!?&|\\]", word))]
-        # One at a time: all of them together can take more memory than there is.
         yield from (word[start:end] for start in starts for end in ends if end - start >= SHORTEST_SECRET)
 
 

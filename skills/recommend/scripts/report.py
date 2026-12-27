@@ -8,8 +8,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-from findings import TIERS, Finding, has_full_fix, write_result
-from suppressions import some_of
+from findings import TIERS, Finding, has_full_fix, some_of, write_result
 
 LOW_SHOWN = 3
 ROWS_SHOWN = 40  # Claude Code cuts off long output, and the end would be lost

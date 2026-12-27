@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import support
+import tools
 from tools import run_tool
 
 
@@ -62,13 +63,37 @@ class RunToolTest(support.ProjectTest):
     def test_slow_tool_is_stopped_with_everything_it_started(self):
         code = (
             "import subprocess, sys, time;"
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']);"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2); open(\"alive\", \"w\")']);"
             "time.sleep(30)"
         )
         started = time.monotonic()
         result = self.python(code, timeout=1)
         self.assertEqual(result.status, "timed_out")
         self.assertLess(time.monotonic() - started, 10)
+        time.sleep(max(0.0, started + 4 - time.monotonic()))
+        self.assertFalse((self.project / "alive").exists())
+
+    def test_answer_that_would_fill_the_memory_is_cut_short(self):
+        endless = "import sys\nwhile True: sys.{}.write('x' * 1000 + chr(10))"
+        with mock.patch.object(tools, "LONGEST_ANSWER", 50_000):
+            self.assertEqual(self.python("print('x' * 40_000)").status, "ok")
+            self.assertEqual(self.python("print('x' * 60_000)").status, "too_long")
+            for stream in ("stdout", "stderr"):
+                started = time.monotonic()
+                result = self.python(endless.format(stream), timeout=20)
+                self.assertEqual((result.status, result.stdout, result.stderr), ("too_long", "", ""))
+                self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("more than Survol can read", tools.why_failed("betterleaks", result, (0,)))
+
+    def test_line_ends_and_strange_bytes(self):
+        result = self.python("import sys; sys.stdout.buffer.write(b'a\\r\\nb\\xff\\n')")
+        self.assertEqual(result.stdout, "a\nb\ufffd\n")
+
+    def test_program_that_leaves_another_one_talking_is_not_waited_for(self):
+        code = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(9)'])"
+        started = time.monotonic()
+        self.assertEqual(self.python(code, timeout=1).status, "timed_out")
+        self.assertLess(time.monotonic() - started, 8)
 
     def test_git_settings_from_the_project_cannot_start_a_program(self):
         self.write("a.txt", "a")

@@ -4,18 +4,13 @@ import re
 from pathlib import Path
 
 from files import is_skipped, project_files, relative
-from findings import RESULTS_FOLDER, CheckResult
+from findings import RESULTS_FOLDER, CheckResult, some_of
 from tools import run_tool
 
 # Survol switches off what these do.
 OVERRULED_FILES = {"osv-scanner.toml"}
 OVERRULED_COMMENT = re.compile(rb"\bnosem(grep)?\b|\b(betterleaks|gitleaks):allow\b")
 LARGEST_FILE = 1_000_000  # bytes; bigger files are data, not code
-
-
-def some_of(names: list[str], shown: int = 3) -> str:
-    rest = len(names) - shown
-    return ", ".join(names[:shown]) + (f" and {rest} more" if rest > 0 else "")
 
 
 def has_silencing_comment(file: Path) -> bool:

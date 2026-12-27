@@ -10,14 +10,28 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 from files import SKIPPED_FOLDERS
-from findings import CheckResult, Finding, looks_made_up, tidy_path, worst
+from findings import CheckResult, Finding, finding_id, looks_made_up, tidy_path, worst
 from tools import run_tool, why_failed
 
 GOOD_CODES = (0, 1)  # nothing found, secrets found
+NOT_INSTALLED = "betterleaks isn't installed"
 OPTIONS = [
     "--redact", "--analyze=false", "--validate=false", "--no-allow-signatures",
     "--silent", "--no-banner", "--output", "-",
 ]
+
+
+def ask_betterleaks(project: Path, place: str) -> tuple[dict, str | None]:
+    """Its report on the current files ("fs") or on the history ("git"), and why that isn't complete, if so."""
+    result = run_tool(["betterleaks", place, ".", *OPTIONS], project)
+    try:
+        report = json.loads(result.stdout or "{}")
+    except ValueError:
+        report = {}
+    problem = why_failed("betterleaks", result, GOOD_CODES)
+    if problem is None and report.get("scan", {}).get("state") != "complete":
+        problem = "betterleaks couldn't finish"
+    return report, problem
 
 
 def read_betterleaks(report: dict, in_history: bool) -> list[Finding]:
@@ -46,11 +60,25 @@ def ask_git(project: Path, *arguments: str) -> str:
     return run_tool(["git", "-c", "core.quotePath=false", *arguments], project).stdout
 
 
+def places_in_files(project: Path, wanted: Finding) -> tuple[list[str], str | None]:
+    """Where a secret is now, also inside archives. And why betterleaks couldn't look everywhere, if so."""
+    report, problem = ask_betterleaks(project, "fs")
+    length = len(wanted.id.removeprefix("SV-"))
+    found = {(finding.path, finding.line) for finding in read_betterleaks(report, in_history=False)
+             if finding_id(finding, length) == wanted.id}
+    return [f"{path}:{line}" for path, line in sorted(found, key=str)], problem
+
+
 def ignored_paths(project: Path, paths: list[str]) -> set[str]:
     ignored = set()
     for start in range(0, len(paths), 100):
-        answer = ask_git(project, "check-ignore", "--", *paths[start:start + 100])
-        ignored.update(answer.splitlines())
+        some = paths[start:start + 100]
+        answer = run_tool(["git", "-c", "core.quotePath=false", "check-ignore", "--", *some], project)
+        if answer.code in (0, 1):  # some of them, or none
+            ignored.update(answer.stdout.splitlines())
+        elif len(some) > 1:  # one file of another repository inside this one, and git answers nothing at all
+            half = len(some) // 2
+            ignored |= ignored_paths(project, some[:half]) | ignored_paths(project, some[half:])
     return ignored
 
 
@@ -110,19 +138,12 @@ def check_secrets(project: Path) -> CheckResult:
             )
 
     with ThreadPoolExecutor() as pool:
-        results = pool.map(lambda place: run_tool(["betterleaks", place, ".", *OPTIONS], project), places)
+        answers = pool.map(lambda place: ask_betterleaks(project, place), places)
 
-    for (place, description), result in zip(places.items(), results):
-        if result.status == "missing":
-            return CheckResult(not_checked=["Secrets: betterleaks isn't installed"], complete=False)
-        try:
-            report = json.loads(result.stdout or "{}")
-        except ValueError:
-            report = {}
+    for (place, description), (report, problem) in zip(places.items(), answers):
+        if problem == NOT_INSTALLED:
+            return CheckResult(not_checked=[f"Secrets: {problem}"], complete=False)
         outcome.findings += read_betterleaks(report, in_history=place == "git")
-        problem = why_failed("betterleaks", result, GOOD_CODES)
-        if problem is None and report.get("scan", {}).get("state") != "complete":
-            problem = "betterleaks couldn't finish"
         if problem:
             outcome.complete = False
             outcome.not_checked.append(f"{description}: {problem}")

@@ -9,9 +9,8 @@ from collections import Counter
 from pathlib import Path
 
 from files import project_files, read_text, relative
-from findings import CheckResult, Finding, worst
+from findings import CheckResult, Finding, some_of, worst
 from notebooks import CellMap, NotebookError, extract_notebook
-from suppressions import some_of
 from tools import run_tool, why_failed
 
 OWN_RULES = Path(__file__).resolve().parents[1] / "rules" / "ml.yaml"
