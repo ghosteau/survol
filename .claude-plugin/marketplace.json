@@ -9,7 +9,7 @@
     {
       "name": "survol",
       "source": "./",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "description": "Flies over your code project, ranks its security problems, explains them in plain language and helps you fix them.",
       "category": "security",
       "keywords": ["security", "vulnerabilities", "secrets", "dependencies"]

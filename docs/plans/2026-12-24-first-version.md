@@ -367,7 +367,7 @@ Decisions:
 ## Task 11: Real trial and release
 
 - [ ] **Step 1:** Run Survol on a real project chosen by the owner. Fix what goes wrong, adding a test for each problem.
-- [ ] **Step 2:** Set the version to `0.1.0` in both manifests, finish the README's install section, and update the changelog.
-- [ ] **Step 3:** Search the repo and its whole history for secrets and personal details.
+- [x] **Step 2:** Set the version to `0.1.0` in both manifests, finish the README's install section, and update the changelog.
+- [x] **Step 3:** Search the repo and its whole history for secrets and personal details.
 - [ ] **Step 4:** The owner makes the repo public and turns on private vulnerability reporting.
 - [ ] **Step 5:** Tag `v0.1.0`, then install it from GitHub on a clean setup and run `/survol:recommend`.
