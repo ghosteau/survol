@@ -193,6 +193,44 @@ class SwapTest(OldSecretTest):
         self.assertIn("No file in the project holds it", output)
         self.assertNotIn("Don't open", output)
 
+    def leak_that_only_env_still_uses(self, env, name=".env", old="db.password=<V>\n"):
+        """The code was corrected long ago. Git remembers the value, and an ignored file still holds it."""
+        self.write("application.properties", old)
+        self.write(".gitignore", f"{name}\n")
+        finding = self.leak_in_history("application.properties")
+        self.write("application.properties", "db.password=${STORE_PASSWORD}\n")
+        self.write(name, env)
+        return self.save(finding)
+
+    def test_name_in_an_env_file_says_what_the_code_uses_now(self):
+        for name in (".env", ".env.local", "api/dev.env"):
+            with self.subTest(name=name):
+                identifier = self.leak_that_only_env_still_uses("DB_USER=sam\nexport STORE_PASSWORD='<V>'\n", name)
+                exit_code, output = self.run_command("swap", identifier, "DB_PASSWORD")
+                self.assertEqual(exit_code, 0)
+                self.assertIn("It is called STORE_PASSWORD there", output)
+                self.assertIn("Other files use that name or DB_PASSWORD: application.properties:1\n", output)
+                self.assertIn(f"- {name}:2\n", output.split("need the new value")[1])
+                (self.project / name).unlink()
+
+    def test_name_in_another_ignored_file_isnt_a_variable(self):
+        identifier = self.leak_that_only_env_still_uses("password: <V>\n", "server.log")
+        self.assertNotIn("It is called", self.run_command("swap", identifier, "DB_PASSWORD")[1])
+
+    def test_ordinary_word_in_an_env_file_is_only_named_where_it_is_the_secret(self):
+        self.value = "".join(("post", "gres"))
+        self.assertFalse(old_secrets.is_one_of_a_kind(self.value))
+        identifier = self.leak_that_only_env_still_uses("STORE_USER=<V>\nSTORE_PASSWORD=<V>\n",
+                                                        old="store.password=<V>\n")
+        _, output = self.run_command("swap", identifier, "DB_PASSWORD")
+        self.assertIn("It is called STORE_PASSWORD there", output)
+
+    def test_env_file_is_never_changed_even_if_it_looks_like_code(self):
+        identifier = self.leak_that_only_env_still_uses("STORE_PASSWORD = '<V>'\n", ".env.py")
+        _, output = self.run_command("swap", identifier, "DB_PASSWORD", "--write")
+        self.assertIn("It is called STORE_PASSWORD there", output)
+        self.assertEqual(self.text(".env.py"), f"STORE_PASSWORD = '{self.value}'\n")
+
     def test_lines_are_numbered_as_they_are_after_the_change(self):
         text = '# one\nif a:\n    p = "<V>"\nq = "x <V>"\n'
         for write, first in ((False, 3), (True, 5)):

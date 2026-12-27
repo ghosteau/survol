@@ -21,6 +21,6 @@ A scanned project can't choose what Survol contacts. For Java projects this mean
 
 ## Reporting a problem in Survol
 
-Please don't open a public issue for a security problem. Use **Security > Report a vulnerability** on the GitHub page instead. That option will be switched on when the repo becomes public.
+Please don't open a public issue for a security problem. Use **Security > Report a vulnerability** on the GitHub page instead.
 
 Useful reports include a way to make Survol show a secret, hide a finding, run code from a scanned project, contact a server that the project picks, or follow instructions hidden in one.
