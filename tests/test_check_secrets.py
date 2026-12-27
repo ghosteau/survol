@@ -5,7 +5,7 @@ from unittest import mock
 import support
 import check_secrets
 import tools
-from findings import merge, save
+from findings import Finding, merge, save
 from tools import ToolResult
 
 
@@ -179,6 +179,37 @@ class CheckSecretsTest(support.ProjectTest):
         result = self.check()
         self.assertIn("older git history", result.not_checked[0])
         self.assertEqual(result.checked, set(), "the secret could still be in the older history")
+
+    def test_one_path_that_git_refuses_doesnt_hide_the_others(self):
+        """git gives no answer at all for a list with one file of another repository in it."""
+        self.write("sub/x.js", "x")
+        self.git("init", "-q", "sub")
+        self.git("-C", "sub", "add", "-A")
+        self.git("-C", "sub", "commit", "-q", "-m", "test")
+        self.git("add", "sub")
+        paths = ["sub/x.js", "config.py", ".env", "a.py", "b.py"]
+        self.assertEqual(check_secrets.ignored_paths(self.project, paths), {".env"})
+
+    def places_now(self, wanted, entries, state="complete", status="ok"):
+        def run(args, project, timeout=300):
+            self.assertEqual(args[:2], ["betterleaks", "fs"], "the history doesn't matter here")
+            report = {"findings": entries, "scan": {"state": state}}
+            return ToolResult(status, 1 if entries else 0, json.dumps(report), "")
+
+        with mock.patch.object(check_secrets, "run_tool", run):
+            return check_secrets.places_in_files(self.project, wanted)
+
+    def test_places_of_one_secret_now(self):
+        [wanted] = merge([Finding(kind="secret", title="t", tool="betterleaks", rule="r", key="f1", severity="high")])
+        entries = [sighting("app.jar!a.properties", line=5), sighting(".env", line=2), sighting(".env", line=2),
+                   sighting("other.py", "f2"), sighting(".survol/undo/a.py")]
+        self.assertEqual(self.places_now(wanted, entries), ([".env:2", "app.jar!a.properties:5"], None))
+        self.assertEqual(self.places_now(wanted, []), ([], None))
+
+    def test_places_when_the_scanner_couldnt_look(self):
+        [wanted] = merge([Finding(kind="secret", title="t", tool="betterleaks", rule="r", key="f1", severity="high")])
+        self.assertIn("isn't installed", self.places_now(wanted, [], status="missing")[1])
+        self.assertIn("couldn't finish", self.places_now(wanted, [], state="partial")[1])
 
 
 class WithoutGitTest(support.ProjectTest):

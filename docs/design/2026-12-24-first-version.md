@@ -128,11 +128,11 @@ Fixes one finding at a time. With no ID, it suggests the most urgent finding. Wi
 2. Show everything it wants to do: the exact change, what it could break, the test it would add, and every command it would run.
 3. Wait for a yes. You can also say yes to only a part, such as the fix without the test.
 4. Run the project's tests, so that failures that were already there aren't blamed on the fix.
-5. Make the change.
+5. Add the new test and see it fail, then make the change. A test that already passes proves nothing.
 6. Run the tests again, and re-check every finding that the change should fix. One update can fix several.
 7. Report what is proven and what isn't. If there are no tests, or you said no to running them, say so.
 
-If something broke or the finding is still there, it shows you and asks whether to undo. Undo puts back exactly what was there before, including edits you hadn't committed. The one exception is a secret that was swapped out of the code: putting it back would mean keeping a copy of it **(my call)**.
+If something broke or the finding is still there, it shows you and asks whether to undo. Undo puts back exactly what was there before, including edits you hadn't committed. If you edited the file after the fix, it shows you what is different and asks first, so that your work isn't lost. Afterwards it says that the problem is open again, and offers a new scan to put it back on the list. The one exception is a secret that was swapped out of the code: putting it back would mean keeping a copy of it **(my call)**.
 
 **Running the project's code.** Tests and installs run code from the project or from strangers' packages. `patch` always shows the exact command with a warning, and waits for a yes. The warning says what the command could touch, such as a real database, an email account or a paid service, as far as the project's files show it. Where a tool can update a lockfile without running install scripts, `patch` uses that **(my call)**. Scanning still never runs anything from the project, and the rule in `AGENTS.md` will say so.
 
@@ -149,7 +149,7 @@ If something broke or the finding is still there, it shows you and asks whether 
 
 1. Find everything that uses the secret, by name and never by value, and who needs to know.
 2. You cancel the key or change the password. `patch` never handles a real one, and asks you not to paste it.
-3. If the secret is still in the code, a script swaps it for an environment variable. The script finds the value by its fingerprint, so Claude never sees it. If it can't do that safely, for example when the secret is part of a longer text, you make that edit yourself.
+3. If the secret is still in the code, a script swaps it for an environment variable. The script finds the value by its fingerprint, so Claude never sees it. If it can't do that safely, for example when the secret is part of a longer text, you make that edit yourself. If the password is an ordinary word, the script only touches the places where the code calls it the same thing, because the same word can also be a user name or a host.
 4. You put the new value where it belongs, such as `.env`.
 5. You confirm that the old one no longer works.
 
@@ -157,7 +157,7 @@ It guides you only through leaked secrets. Firewalls, ports and servers belong t
 
 **When a leaked secret is done.** Git keeps it forever, so a re-check can never say "gone". Instead, once you confirm the change, Survol looks for the old value in the current files, including the ones git ignores:
 
-- Found: it stays urgent, and Survol names the file. If that is only an old log, delete the log or lower the tier yourself.
+- Found: it stays urgent, and Survol names the file, also when the value sits inside an archive or was encoded. If that is only an old log, delete the log or lower the tier yourself.
 - Not found: it drops to low, with "Changed on 2026-12-26, confirmed by you".
 - Not everything could be read: it stays urgent, and Survol says what it couldn't check **(my call)**.
 
@@ -226,7 +226,8 @@ The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin, Scala, Solidity an
 | osv.dev, and deps.dev to work out which packages others bring in | Package names (including private ones), versions, file hashes | Offline mode exists |
 | osv.dev, when you use `explain` | The public ID of a vulnerability | Only for findings or text that name one |
 | semgrep.dev | The request for rules | Usage metrics switched off on every run |
-| Package registries, when you use `patch` | The packages to install or look up | Only after your yes to the exact command |
+| Package registries and pages with release notes, when you use `patch` | The packages to update | Reading about them comes before the plan. Installing needs your yes to the exact command |
+| GitHub, if the project is there and `gh` is signed in | Which repository it is | To read its alerts, its open update pull requests and whether it is public |
 | Anthropic | Code Claude reads, and the findings | Same as any Claude session |
 | Key providers | Nothing | Betterleaks can test whether a leaked key works. Survol switches that off explicitly |
 

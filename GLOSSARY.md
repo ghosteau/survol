@@ -17,6 +17,7 @@ The words Survol uses, and what each one means here.
 | **Lockfile** | A file listing the exact version of every dependency, such as `package-lock.json` |
 | **Secret** | A password, key or token that gives access to something |
 | **Leaked** | Saved somewhere others can read it, including old versions in git history |
+| **Environment variable** | A named value that a program reads from outside its code, so that a secret doesn't have to be written in the code |
 | **CVE, GHSA** | Public ID numbers for known vulnerabilities |
 | **Scanner** | A program that looks for one kind of problem |
 | **Red team** | People who attack a system with permission, to find its weak points first |

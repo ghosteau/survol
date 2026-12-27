@@ -551,7 +551,8 @@ class ScanTest(support.ProjectTest):
                       "Password written in a test, in the current files", "show <id>"):
             self.assertIn(words, output)
         _, output = self.run_scan("show", self.only_id_in("app.properties"))
-        for words in ("app.properties:4", "1a2b3c4", ".env:6", "changing the password is what makes it harmless"):
+        for words in ("app.properties:4", "1a2b3c4", ".env:6", "changing the password is what makes it harmless",
+                      "Don't open the lines"):
             self.assertIn(words, output)
 
     def test_show_says_when_a_secret_is_in_the_files_and_in_the_history(self):
@@ -575,6 +576,19 @@ class ScanTest(support.ProjectTest):
             self.assertIn(words, output)
         self.assertNotIn("Risky thing", output)
         self.assertNotIn("harmless", output)
+
+    def test_show_names_what_else_was_found_in_the_same_file(self):
+        brought_in = Finding(**{**vars(package()), "package": "urllib3", "indirect": True})
+        elsewhere = Finding(**{**vars(package(path="b.txt")), "package": "idna"})
+        self.run_scan("scan", dependencies=[package(), brought_in, elsewhere], code=[risky(path="requirements.txt")])
+        requests, urllib3 = (next(i for i, f in self.saved().items() if f["package"] == name)
+                             for name in ("requests", "urllib3"))
+        _, output = self.run_scan("show", requests)
+        self.assertIn(f"- {urllib3}: urllib3 2.0 (brought in by another package)", output)
+        self.assertNotIn("idna", output)
+        self.assertNotIn("Risky thing", output)
+        self.run_scan("scan", dependencies=[package()])
+        self.assertNotIn("same file", self.run_scan("show", requests)[1])
 
     def test_show_stays_short_enough_to_be_read_whole(self):
         self.run_scan("scan", code=[risky(path=f"{n}.py") for n in range(90)])

@@ -8,6 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from memory_limit import limit_tests
+
+limit_tests()
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORDED = ROOT / "tests" / "recorded"
 for skill in ("recommend", "explain"):

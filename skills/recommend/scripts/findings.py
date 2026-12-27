@@ -7,6 +7,7 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date
 from pathlib import Path
@@ -30,6 +31,10 @@ TEST_WORDS = {"test", "tests", "testing", "testdata", "e2e", "spec", "specs", "f
 EXAMPLE_WORDS = {"example", "examples", "sample", "samples", "doc", "docs", "documentation", "readme", "md", "rst"}
 PATH_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 SHORTEST_SECRET = 4
+LONG_WORD = 1000  # characters: probably a whole file written on one line
+PRIVATE_KEY = re.compile(
+    r"-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY.*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----", re.DOTALL
+)
 
 
 class ResultsFolderError(Exception):
@@ -58,7 +63,7 @@ class Finding:
     in_history: bool = False
     other_places: list[str] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)  # path, line, commit, date: the oldest commit for each path
-    ignored_places: list[str] = field(default_factory=list)  # git ignores these files, and they use the same secret
+    ignored_places: list[str] = field(default_factory=list)  # "path:line" in files that git ignores, which use it too
     id: str = ""
     start_tier: str = ""
     tier: str = ""
@@ -74,6 +79,11 @@ class CheckResult:
     complete: bool = True  # False when the scanner didn't run, or not fully
     checked: set[str] = field(default_factory=set)  # what the scanner really read, see `proofs`
     facts: list[str] = field(default_factory=list)  # about the project, useful for ranking
+
+
+def some_of(names: list[str], shown: int = 3) -> str:
+    rest = len(names) - shown
+    return ", ".join(names[:shown]) + (f" and {rest} more" if rest > 0 else "")
 
 
 def brought_in_by(path: str) -> str:
@@ -167,7 +177,9 @@ def join_places(first: Finding, second: Finding) -> None:
     first.other_places = [path for path in dict.fromkeys(files) if path != first.path]
     known = {sighting["path"] for sighting in first.history}
     first.history += [sighting for sighting in second.history if sighting["path"] not in known]
-    first.ignored_places += [place for place in second.ignored_places if place not in first.ignored_places]
+    # One line for each file: a log can hold a key in a million lines.
+    named = {place.rpartition(":")[0] for place in first.ignored_places}
+    first.ignored_places += [place for place in second.ignored_places if place.rpartition(":")[0] not in named]
     if is_generic(first) and not is_generic(second):
         first.rule, first.title = second.rule, second.title
 
@@ -235,7 +247,7 @@ def rank_secrets(findings: list[Finding]) -> None:
             finding.reason = ("It was committed, and git keeps every version of a file" if finding.in_history
                               else "It is in a file that git doesn't ignore")
             if finding.ignored_places:
-                finding.reason += f". {', '.join(finding.ignored_places)} still uses it"
+                finding.reason += f". {some_of(finding.ignored_places)} still uses it"
         elif all(TEST_WORDS & words_of(path) for path in paths):
             finding.tier, finding.plain_title = "low", f"{what.capitalize()} written in a test"
             finding.reason = "Only tests hold it, so it is probably made up. Judged by the place, without reading it"
@@ -247,21 +259,32 @@ def rank_secrets(findings: list[Finding]) -> None:
             finding.plain_title = ""  # its own title names the provider
 
 
+def possible_values(text: str) -> Iterator[str]:
+    """Every part of a text that could be a password or a key."""
+    for key in PRIVATE_KEY.findall(text):
+        yield from (key, key.replace("\n", "\r\n"))
+    # One at a time: all of them together can take more memory than there is.
+    for word in (match[0] for match in re.finditer(r"\S+", text)):
+        if len(word) > LONG_WORD:  # every start with every end would take long, and one could fit an ID by chance
+            for quote in "\"'`":
+                yield from (match[0].rstrip("\\") for match in re.finditer(f"[^{quote}]+", word))
+            continue
+        starts = [0, *(match.end() for match in re.finditer(r"[\"'`(<\[{=:,;@&|]", word))]
+        ends = [len(word), *(match.start() for match in re.finditer(r"[\"'`)>\]},;.:@!?&|\\]", word))]
+        yield from (word[start:end] for start in starts for end in ends if end - start >= SHORTEST_SECRET)
+
+
+def is_leaked(value: str, secrets: list[Finding]) -> bool:
+    """Is this the value of one of these secrets? Compares hashes, because the values aren't kept."""
+    key = hashlib.sha256(value.encode(errors="surrogatepass")).hexdigest()  # what betterleaks reports
+    leaked = tuple(finding.id.removeprefix("SV-") for finding in secrets)
+    return fingerprint(Finding("secret", "", "", "", key, "")).startswith(leaked)
+
+
 def repeats_a_secret(text: str, findings: list[Finding]) -> bool:
-    """Does this text hold the value of a leaked secret? Compares hashes, because the values aren't kept."""
-    leaked = tuple(finding.id.removeprefix("SV-") for finding in findings if finding.kind == "secret")
-    if not leaked:
-        return False
-    candidates = set()
-    for word in text.split():
-        starts = [0, *(match.end() for match in re.finditer(r"[\"'`(<\[{=:,;@]", word))]
-        ends = [len(word), *(match.start() for match in re.finditer(r"[\"'`)>\]},;.:@!?]", word))]
-        candidates |= {word[start:end] for start in starts for end in ends if end - start >= SHORTEST_SECRET}
-    for candidate in candidates:
-        key = hashlib.sha256(candidate.encode(errors="surrogatepass")).hexdigest()  # what betterleaks reports
-        if fingerprint(Finding("secret", "", "", "", key, "")).startswith(leaked):
-            return True
-    return False
+    """Does this text hold the value of a leaked secret?"""
+    secrets = [finding for finding in findings if finding.kind == "secret"]
+    return bool(secrets) and any(is_leaked(value, secrets) for value in possible_values(text))
 
 
 def by_tier(findings: list[Finding]) -> list[Finding]:
@@ -354,10 +377,12 @@ def load_choices(project: Path) -> dict[str, dict]:
     }
 
 
-def save_choice(project: Path, finding: Finding) -> None:
+def save_choice(project: Path, finding: Finding, changed: date | None = None) -> None:
+    """`changed` is the day you replaced a leaked secret."""
     choices = load_choices(project)
     choices[finding.id] = {
         "tier": finding.tier, "reason": finding.reason,
         "vulnerabilities": [i for hole in finding.vulnerabilities for i in hole["ids"]],
+        **({"changed": str(changed)} if changed else {}),
     }
     write_result(project, CHOICES_FILE, json.dumps(choices, indent=2, ensure_ascii=False) + "\n")

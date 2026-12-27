@@ -1,6 +1,8 @@
 import hashlib
+import itertools
 import json
 import os
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -13,6 +15,7 @@ from findings import (
     finding_id,
     load,
     merge,
+    possible_values,
     rank_secrets,
     repeats_a_secret,
     save,
@@ -191,6 +194,17 @@ class RankSecretsTest(unittest.TestCase):
         self.assertIn(".env:6 still uses it", finding.reason)
         self.assertIn("still in use", finding.plain_title)
 
+    def test_long_list_of_files_that_use_it_is_cut(self):
+        reason = self.ranked(path="a.py", ignored_places=[f"{n}.log:1" for n in range(500)]).reason
+        self.assertIn("0.log:1, 1.log:1, 2.log:1 and 497 more still uses it", reason)
+
+    def test_file_that_uses_it_on_many_lines_is_named_once(self):
+        """A log can hold a key in a million lines."""
+        found = [secret(key="1", path="a.py", in_files=False, in_history=True)]
+        found += [secret(key="1", path="b.log", in_files=False, ignored_places=[f"b.log:{n}"]) for n in range(5, 9)]
+        found.append(secret(key="1", path="c.log", in_files=False, ignored_places=["c.log:2"]))
+        self.assertEqual(merge(found)[0].ignored_places, ["b.log:5", "c.log:2"])
+
     def test_key_with_a_providers_format_is_urgent(self):
         for rule in ("github-pat", "aws-access-token"):
             finding = self.ranked(path="tests/test_login.py", rule=rule)
@@ -222,6 +236,36 @@ class RepeatedSecretTest(unittest.TestCase):
         for text in ("app.py:4 holds it", value[:-1], "", "PASSWORD="):
             with self.subTest(text=text):
                 self.assertFalse(repeats_a_secret(text, [code(), leak]))
+
+
+class PossibleValuesTest(unittest.TestCase):
+    def test_value_inside_escaped_quotes(self):
+        self.assertIn("abc123", possible_values(r'"source": ["key = \"abc123\""]'))
+
+    def test_value_in_the_middle_of_an_address(self):
+        self.assertIn("abc123", possible_values("jdbc:x://db/shop?user=me&password=abc123&ssl=true"))
+
+    def test_long_line_gives_few_wrong_candidates(self):
+        """An ID is short, so among a million candidates one would fit by chance."""
+        line = ",".join(f'"{n}"' for n in range(1000, 1400))
+        self.assertLess(sum(1 for _ in itertools.islice(possible_values(line), 20_000)), 20_000)
+        self.assertTrue(any(value == "1399" for value in itertools.islice(possible_values(line), 20_000)))
+
+    def test_candidates_are_made_one_at_a_time(self):
+        """All together they once took more memory than a computer has."""
+        word = ",".join(map(chr, range(0x4E00, 0x4E00 + 250)))  # 250 different characters
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertGreater(sum(1 for _ in possible_values(word)), 30_000)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1_000_000)
+
+    def test_long_line_isnt_cut_into_a_list_of_words(self):
+        for line in ("abcd " * 200_000, "'abcd" * 200_000):
+            tracemalloc.start()
+            self.assertEqual(next(value for value in possible_values(line) if len(value) < 5), "abcd")
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 3_000_000)
 
 
 class SavingTest(support.ProjectTest):
