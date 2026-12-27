@@ -10,7 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORDED = ROOT / "tests" / "recorded"
-sys.path.insert(0, str(ROOT / "skills" / "recommend" / "scripts"))
+for skill in ("recommend", "explain"):
+    sys.path.insert(0, str(ROOT / "skills" / skill / "scripts"))
 
 
 def fake_key() -> str:

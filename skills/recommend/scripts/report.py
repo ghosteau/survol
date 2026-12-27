@@ -116,10 +116,25 @@ def not_checked_text(not_checked: list[str]) -> list[str]:
     return ["", "Not checked:", *(f"- {escaped(line)}" for line in not_checked)] if not_checked else []
 
 
+def counted(rest: list[Finding]) -> list[str]:
+    """What a list that was cut short left out."""
+    if not rest:
+        return []
+    counts = Counter(finding.tier for finding in rest)
+    tiers = ", ".join(f"{counts[tier]} more {tier}" for tier in TIERS if counts[tier])
+    lowered = sum(TIERS.index(finding.tier) > TIERS.index(finding.start_tier) for finding in rest)
+    note = f". The scanner rated {lowered} of these higher" if lowered else ""
+    return ["", f"And {tiers}, listed in .survol/report.md{note}"]
+
+
+def nothing_found(not_checked: list[str]) -> str:
+    lines = [f"No known problems were found in what was checked. {NO_PROOF}"]
+    return "\n".join(lines + not_checked_text(not_checked)) + "\n"
+
+
 def render_table(findings: list[Finding], not_checked: list[str]) -> str:
     if not findings:
-        lines = [f"No known problems were found in what was checked. {NO_PROOF}"]
-        return "\n".join(lines + not_checked_text(not_checked)) + "\n"
+        return nothing_found(not_checked)
 
     # A finding that was lowered keeps its row, so that you can disagree with it.
     collapsible = [f for f in findings if f.tier == "low" and f.start_tier == "low" and f.tier_set_by != "you"]
@@ -128,13 +143,33 @@ def render_table(findings: list[Finding], not_checked: list[str]) -> str:
     lines = [count_text(findings), "", "| ID | Tier | Problem | Why this tier |", "|---|---|---|---|"]
     lines += [row(group) for group in shown]
     known = {finding.id for group in shown for finding in group}
-    rest = [finding for finding in findings if finding.id not in known]
-    if rest:
-        counts = Counter(finding.tier for finding in rest)
-        tiers = ", ".join(f"{counts[tier]} more {tier}" for tier in TIERS if counts[tier])
-        lowered = sum(TIERS.index(finding.tier) > TIERS.index(finding.start_tier) for finding in rest)
-        note = f". The scanner rated {lowered} of these higher" if lowered else ""
-        lines += ["", f"And {tiers}, listed in .survol/report.md{note}"]
+    lines += counted([finding for finding in findings if finding.id not in known])
+    return "\n".join(lines + not_checked_text(not_checked)) + "\n"
+
+
+def in_brief(group: list[Finding]) -> str:
+    """One line that can be passed on. It doesn't say where a leaked secret is, because a reader could look it up."""
+    first = group[0]
+    if first.kind == "secret":
+        places = {"the current files": any(finding.in_files for finding in group),
+                  "the git history": any(finding.in_history for finding in group)}
+        where = " and ".join(place for place, is_there in places.items() if is_there)
+        text = f"{plain(first.plain_title or first.title)}, in {where or 'this project'}"
+        if first.tier_set_by == "you":
+            text += f". {plain(reason_text(first))}"
+    else:
+        text = f"{plain(problem_text(group), 1000)}. {plain(reason_text(first))}"
+    return f"- {some_of([finding.id for finding in group])}, {tier_text(first)}: {text}"
+
+
+def render_brief(findings: list[Finding], not_checked: list[str]) -> str:
+    if not findings:
+        return nothing_found(not_checked)
+    groups = grouped(findings)
+    lines = [count_text(findings), "", *map(in_brief, groups[:ROWS_SHOWN])]
+    lines += counted([finding for group in groups[ROWS_SHOWN:] for finding in group])
+    if any(finding.kind == "secret" for finding in findings):
+        lines += ["", "Where a leaked secret is was left out, because summaries get passed on. show <id> has it."]
     return "\n".join(lines + not_checked_text(not_checked)) + "\n"
 
 

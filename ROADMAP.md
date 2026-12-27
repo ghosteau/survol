@@ -5,7 +5,7 @@ Each of these gets its own design before it is built.
 | Skill | What it does | When |
 |---|---|---|
 | `recommend` | Scans a project and ranks its problems | 0.1.0 |
-| `vulgarize` | Explains a finding in plain language | 0.1.0 |
+| `explain` | Explains a finding in plain language | 0.1.0 |
 | `patch` | Fixes one finding and proves it | 0.1.0 |
 | `vet` | Is this package or downloaded model safe to use? | Next |
 | `crypto-check` | What is encrypted, and is it done properly? | Next |
