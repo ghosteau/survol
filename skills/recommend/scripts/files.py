@@ -5,6 +5,7 @@ import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
+LARGEST_TEXT = 20_000_000  # bytes: loading a bigger file could fill the computer's memory
 SKIPPED_FOLDERS = {".git", ".survol", "node_modules", "site-packages", "__pycache__", ".tox", ".nox"}
 
 
@@ -40,8 +41,10 @@ def project_files(project: Path, unopened: list[Path] | None = None) -> Iterator
 
 
 def read_text(file: Path) -> str:
-    """The text of a file, or nothing if it can't be opened."""
+    """The text of a file, or nothing if it can't be opened or is too big to load."""
     try:
+        if file.stat().st_size > LARGEST_TEXT:
+            return ""
         return file.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""

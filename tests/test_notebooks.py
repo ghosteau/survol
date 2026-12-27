@@ -1,8 +1,10 @@
 import ast
 import json
 import unittest
+from unittest import mock
 
 import support
+import notebooks
 from notebooks import NotebookError, extract_notebook
 
 
@@ -16,6 +18,12 @@ def notebook(*cells, language="python"):
 
 
 class ExtractNotebookTest(support.ProjectTest):
+    def test_huge_notebook_is_never_loaded(self):
+        file = self.write("big.ipynb", json.dumps({"cells": []}))
+        extract_notebook(file, self.project / "out.py")
+        with mock.patch.object(notebooks, "LARGEST_TEXT", 5), self.assertRaisesRegex(NotebookError, "too big"):
+            extract_notebook(file, self.project / "out.py")
+
     def extract(self, text):
         self.target = self.outside / "cells.py"
         return extract_notebook(self.write("été.ipynb", text), self.target)

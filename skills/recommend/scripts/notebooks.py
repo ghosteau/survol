@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from files import LARGEST_TEXT
+
 # Cells that start with one of these still hold Python.
 PYTHON_CELL_MAGICS = ("%%time", "%%timeit", "%%capture", "%%prun")
 # Lines only a notebook understands: %magic, !command, x = !command, name?
@@ -54,6 +56,8 @@ def replace_notebook_lines(lines: list[str]) -> list[str]:
 
 def read_cells(notebook: Path) -> list[dict]:
     try:
+        if notebook.stat().st_size > LARGEST_TEXT:
+            raise NotebookError("it is too big")
         content = json.loads(notebook.read_text(encoding="utf-8"))
         info = content.get("metadata", {})
         language = info.get("language_info", {}).get("name") or info.get("kernelspec", {}).get("language")
