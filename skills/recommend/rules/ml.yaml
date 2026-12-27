@@ -1,0 +1,56 @@
+# Survol's own rules for machine learning code. Each `metadata.title` is shown to the user.
+rules:
+  - id: torch-load-may-run-code
+    languages: [python]
+    severity: WARNING
+    message: Loading a PyTorch file can run code hidden in it on versions before 2.6.
+    metadata:
+      title: Model file loaded without the safe setting
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      references: ["https://docs.pytorch.org/docs/stable/generated/torch.load.html"]
+    patterns:
+      - pattern: torch.load(...)
+      - pattern-not: torch.load(..., weights_only=$SETTING, ...)
+
+  - id: torch-load-safety-off
+    languages: [python]
+    severity: ERROR
+    message: The setting that stops a PyTorch file from running code is switched off.
+    metadata:
+      title: Model file loaded with the safe setting switched off
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      references: ["https://docs.pytorch.org/docs/stable/generated/torch.load.html"]
+    pattern: torch.load(..., weights_only=False, ...)
+
+  - id: pickle-load
+    languages: [python]
+    severity: WARNING
+    message: Loading a pickle file runs whatever code it contains.
+    metadata:
+      title: Pickle data loaded, which can run code hidden in it
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      references: ["https://docs.python.org/3/library/pickle.html"]
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.Unpickler(...)
+
+  - id: joblib-load
+    languages: [python]
+    severity: WARNING
+    message: Loading a joblib file runs whatever code it contains.
+    metadata:
+      title: Joblib file loaded, which can run code hidden in it
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      references: ["https://joblib.readthedocs.io/en/stable/persistence.html"]
+    pattern: joblib.load(...)
+
+  - id: trust-remote-code
+    languages: [python]
+    severity: ERROR
+    message: trust_remote_code=True runs code that comes with a downloaded model or dataset.
+    metadata:
+      title: Code from a downloaded model or dataset is allowed to run
+      cwe: "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
+      references: ["https://huggingface.co/docs/transformers/custom_models"]
+    pattern: $CALL(..., trust_remote_code=True, ...)

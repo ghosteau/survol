@@ -1,0 +1,2 @@
+# Empty on purpose. Survol gives this to osv-scanner so that it doesn't use the settings
+# of the project being scanned, which could tell it to ignore a vulnerability.

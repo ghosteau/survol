@@ -1,0 +1,137 @@
+"""Scans the practice projects with the real scanners. Needs them installed, and the internet.
+
+    SURVOL_REAL_SCANNERS=1 python -m unittest discover -s tests -p test_practice.py
+"""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+import support
+import practice
+import scan
+from findings import load, repeats_a_secret
+
+
+@unittest.skipUnless(os.environ.get("SURVOL_REAL_SCANNERS"), "set SURVOL_REAL_SCANNERS=1 to run it")
+class PracticeTest(support.ProjectTest):
+    folder_name = "projets d'été"
+
+    def test_finds_every_planted_problem(self):
+        key = practice.make_ml_project(self.project / "ml")
+        old_key = practice.make_web_project(self.project / "web")
+        practice.make_clean_project(self.project / "clean")
+        names = ["ml", "web", "clean"]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), ThreadPoolExecutor() as pool:
+            codes = list(pool.map(lambda name: scan.main(["scan", str(self.project / name)]), names))
+        self.assertEqual(codes, [0, 0, 0])
+
+        everything = output.getvalue()
+        found = {}
+        for name in names:
+            for file in (self.project / name / ".survol").iterdir():
+                everything += file.read_text(encoding="utf-8")
+            saved = json.loads((self.project / name / ".survol/findings.json").read_text(encoding="utf-8"))
+            found[name] = {(f["kind"], f["path"], f["package"] or f["line"]): f for f in saved["findings"]}
+            self.assertEqual([line for line in saved["not_checked"] if not line.startswith("GitHub")], [])
+
+        planted = {
+            "ml": {("secret", "config.py", 1), ("dependency", "requirements.txt", "requests"), ("code", "app.py", 11),
+                   ("code", "train.py", 4), ("code", "train.py", 5), ("code", "explore.ipynb", 2)},
+            "web": {("secret", "deploy.js", 1), ("dependency", "package-lock.json", "lodash"),
+                    ("code", "server.js", 6), ("hygiene", ".env", 1)},
+        }
+        for name, problems in planted.items():
+            self.assertLessEqual(problems, set(found[name]), name)
+        self.assertFalse(found["web"]["secret", "deploy.js", 1]["in_files"])
+        self.assertEqual([f for f in found["clean"].values() if f["tier"] == "urgent"], [])
+        for secret in (key, old_key):
+            self.assertNotIn(secret, everything)
+
+    def test_committed_password_that_is_still_used(self):
+        password = "Vq7#mL" + support.fake_key()[4:14]
+        practice.write(self.project, {".gitignore": ".env\nbuild/\n", "src/app.properties":
+                                      f"db.url=jdbc:postgresql://localhost/shop\ndb.password={password}\n"})
+        practice.commit(self.project, "Shop")
+        practice.write(self.project, {"src/app.properties": "db.password=${DB_PASSWORD}\n",
+                                      ".env": f"DB_PASSWORD={password}\n",
+                                      "build/src/app.properties": f"db.password={password}\n"})
+        practice.commit(self.project, "Move the password out")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(scan.main(["scan", str(self.project)]), 0)
+        findings, _ = load(self.project)
+        [leak] = [f for f in findings if f.kind == "secret"]
+        self.assertEqual((leak.path, leak.line, leak.in_files), ("src/app.properties", 2, False))
+        self.assertEqual(leak.ignored_places, [".env:1"])
+        self.assertRegex(output.getvalue(), r"commit [0-9a-f]{7} of 20\d\d-\d\d-\d\d")
+        self.assertTrue(repeats_a_secret(f"the password is {password}.", findings), "betterleaks changed its hashes")
+        self.assertNotIn(password, output.getvalue())
+
+    def test_recheck_only_says_gone_after_a_real_fix(self):
+        gone, still_there, could_not_check = 0, 1, 2
+        pickle, requests, idna, key = "app.py", "requests", "idna", "config.py"
+
+        def replace(name, old, new):
+            def change(folder):
+                text = (folder / name).read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                (folder / name).write_text(text.replace(old, new), encoding="utf-8")
+            return change
+
+        def add(name, text):
+            return lambda folder: practice.write(folder, {name: text})
+
+        def move(name, target):
+            def change(folder):
+                (folder / target).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).rename(folder / target)
+            return change
+
+        ignore = '[[PackageOverrides]]\nname = "requests"\necosystem = "PyPI"\nignore = true\nreason = "x"\n'
+        loads = "pickle.loads(request.get_data())"
+        cases = {
+            "code-fixed": (pickle, replace("app.py", loads, "request.get_json()"), gone),
+            "code-silenced": (pickle, replace("app.py", loads, f"{loads}  # nosemgrep"), still_there),
+            "code-ignored": (pickle, add(".semgrepignore", "app.py\n"), could_not_check),
+            "code-moved-to-tests": (pickle, move("app.py", "tests/app.py"), could_not_check),
+            "code-broken": (pickle, replace("app.py", "import pickle", "def ("), None),
+            "package-updated": (requests, replace("requirements.txt", "requests==2.19.1", "requests==2.33.0"), gone),
+            "package-silenced": (requests, add("osv-scanner.toml", ignore), still_there),
+            "package-list-deleted": (requests, lambda folder: (folder / "requirements.txt").unlink(), could_not_check),
+            "package-made-loose": (requests, replace("requirements.txt", "requests==2.19.1", "requests"), could_not_check),
+            "others-unknown": (idna, replace("requirements.txt", "flask", "no-such-package-zz==1.0\nflask"), could_not_check),
+            "key-deleted-but-in-history": (key, add("config.py", "MODEL_FOLDER = 'models'\n"), still_there),
+            "key-deleted-without-history": (key, add("config.py", "MODEL_FOLDER = 'models'\n"), gone),
+            "key-silenced-without-history": (
+                key, replace("config.py", '"\nMODEL', '"  # gitleaks:allow\nMODEL'), still_there),
+        }
+        base = self.project / "base"
+        practice.make_ml_project(base)
+        for name in cases:
+            left_out = shutil.ignore_patterns(".git") if name.endswith("without-history") else None
+            shutil.copytree(base, self.project / name, ignore=left_out)
+
+        def recheck(name):
+            wanted, change, _ = cases[name]
+            folder = self.project / name
+            scan.main(["scan", str(folder)])
+            saved = json.loads((folder / ".survol/findings.json").read_text(encoding="utf-8"))["findings"]
+            identifier = next(f["id"] for f in saved if wanted in (f["package"], f["path"]))
+            change(folder)
+            return scan.main(["recheck", str(folder), identifier])
+
+        with contextlib.redirect_stdout(io.StringIO()) as output, ThreadPoolExecutor(4) as pool:
+            answers = dict(zip(cases, pool.map(recheck, cases)))
+        self.assertNotEqual(answers.pop("code-broken"), gone)
+        self.assertEqual(answers, {name: expected for name, (_, _, expected) in cases.items() if expected is not None},
+                         output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
