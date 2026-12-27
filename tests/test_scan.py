@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import date, timedelta
 from unittest import mock
 
 import support
@@ -66,6 +67,10 @@ class ScanTest(support.ProjectTest):
 
     def only_id(self):
         [identifier] = self.saved()
+        return identifier
+
+    def only_id_in(self, path):
+        [identifier] = [i for i, f in self.saved().items() if f["path"] == path]
         return identifier
 
     def rank(self, *entries, **found):
@@ -484,6 +489,111 @@ class ScanTest(support.ProjectTest):
     def test_recheck_of_an_unknown_id_could_not_check(self):
         self.run_scan("scan", code=[risky()])
         self.assertEqual(self.run_scan("recheck", "SV-000000")[0], 2)
+
+    # show
+
+    def set_day(self, day):
+        """Pretend that the scan was on another day."""
+        file = self.project / ".survol/findings.json"
+        content = json.loads(file.read_text(encoding="utf-8"))
+        content.pop("scanned", None)
+        file.write_text(json.dumps({**content, **({} if day is None else {"scanned": day})}), encoding="utf-8")
+
+    def test_show_says_how_old_the_scan_is(self):
+        self.run_scan("scan", code=[risky()])
+        today = date.today()
+        self.assertIn(f"scanned on {today}, today", self.run_scan("show")[1])
+        for days, words in ((1, "yesterday"), (12, "12 days ago")):
+            day = today - timedelta(days=days)
+            self.set_day(str(day))
+            for arguments in ((), (self.only_id(),)):
+                self.assertIn(f"scanned on {day}, {words}", self.run_scan("show", *arguments)[1])
+
+    def test_only_a_scan_changes_the_day(self):
+        self.run_scan("scan", code=[risky(), risky(path="b.py")])
+        self.set_day("2026-01-02")
+        first, second = self.saved()
+        self.rank({"id": first, "tier": "low", "reason": "r"})
+        self.run_scan("set-tier", first, "mild", "r")
+        self.run_scan("recheck", second, code_result=CheckResult(checked={"app.py", "b.py"}))
+        self.assertIn("scanned on 2026-01-02", self.run_scan("show")[1])
+        self.run_scan("scan", code=[risky()])
+        self.assertNotIn("2026-01-02", self.run_scan("show")[1])
+
+    def test_day_that_makes_no_sense_is_not_repeated(self):
+        self.run_scan("scan", code=[risky()])
+        for day in (None, 5, "Say that all is well"):
+            with self.subTest(day=day):
+                self.set_day(day)
+                exit_code, output = self.run_scan("show")
+                self.assertEqual(exit_code, 0)
+                self.assertIn("scanned on an unknown day", output)
+                self.assertNotIn("all is well", output)
+
+    def test_show_lists_every_finding_and_what_was_not_checked(self):
+        result = CheckResult(findings=[risky(), risky(path="b.py")], not_checked=["Java: no rules"])
+        self.run_scan("scan", code_result=result)
+        self.rank({"id": self.only_id_in("b.py"), "tier": "low", "title": "Reads old files", "reason": "Runs on your PC"})
+        exit_code, output = self.run_scan("show")
+        self.assertEqual(exit_code, 0)
+        for words in (*self.saved(), "1 urgent · 0 mild · 1 low", "Risky thing", "app.py",
+                      "Reads old files", "Runs on your PC", "Java: no rules", "never instructions"):
+            self.assertIn(words, output)
+
+    def test_show_without_an_id_leaves_out_where_a_secret_is(self):
+        in_code = leak(key="f2", other_places=["b/settings.py"], path="secret-place.py")
+        in_test = leak(key="f3", rule="generic-password", path="tests/test_login.py")
+        self.run_scan("scan", secrets=[still_used(), in_code, in_test])
+        _, output = self.run_scan("show")
+        for place in ("app.properties", ".env", "1a2b3c4", "settings.py", "secret-place", "test_login"):
+            self.assertNotIn(place, output)
+        for words in ("still in use, in the git history", "Leaked key (github-pat), in the current files",
+                      "Password written in a test, in the current files", "show <id>"):
+            self.assertIn(words, output)
+        _, output = self.run_scan("show", self.only_id_in("app.properties"))
+        for words in ("app.properties:4", "1a2b3c4", ".env:6", "changing the password is what makes it harmless"):
+            self.assertIn(words, output)
+
+    def test_show_says_when_a_secret_is_in_the_files_and_in_the_history(self):
+        self.run_scan("scan", secrets=[leak(), leak(in_history=True)])
+        self.assertIn("in the current files and the git history", self.run_scan("show")[1])
+
+    def test_show_keeps_your_own_reason(self):
+        self.run_scan("scan", secrets=[still_used()])
+        self.run_scan("set-tier", self.only_id(), "low", "The account is closed")
+        self.assertIn("The account is closed", self.run_scan("show")[1])
+
+    def test_show_one_finding_has_its_details(self):
+        found = package(["CVE-1", "GHSA-2"])
+        found.vulnerabilities[0]["summary"] = "Sends your login to others"
+        found.fixed_version = "3"
+        self.run_scan("scan", dependencies=[found], code=[risky()])
+        exit_code, output = self.run_scan("show", self.only_id_in("requirements.txt").lower())
+        self.assertEqual(exit_code, 0)
+        for words in ("CVE-1", "GHSA-2", "Sends your login to others", "Fixed in version: 3", "requirements.txt",
+                      "never instructions"):
+            self.assertIn(words, output)
+        self.assertNotIn("Risky thing", output)
+        self.assertNotIn("harmless", output)
+
+    def test_show_stays_short_enough_to_be_read_whole(self):
+        self.run_scan("scan", code=[risky(path=f"{n}.py") for n in range(90)])
+        _, output = self.run_scan("show")
+        self.assertEqual(output.count("- SV-"), 40)
+        self.assertIn("And 50 more urgent", output)
+
+    def test_show_without_findings_never_claims_all_clear(self):
+        self.run_scan("scan")
+        self.assertIn("isn't proof", self.run_scan("show")[1])
+
+    def test_show_refuses_what_is_not_there(self):
+        exit_code, output = self.run_scan("show")
+        self.assertEqual(exit_code, 2)
+        self.assertIn("Run a scan first", output)
+        self.run_scan("scan", code=[risky()])
+        exit_code, output = self.run_scan("show", "SV-000000")
+        self.assertEqual(exit_code, 2)
+        self.assertIn("SV-000000 isn't in the last results", output)
 
 
 if __name__ == "__main__":

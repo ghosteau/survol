@@ -8,6 +8,7 @@ import tempfile
 import unicodedata
 from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
+from datetime import date
 from pathlib import Path
 
 from tools import run_tool
@@ -287,9 +288,11 @@ def write_result(project: Path, name: str, text: str) -> Path:
     return folder / name
 
 
-def save(project: Path, findings: list[Finding], not_checked: list[str]) -> None:
+def save(project: Path, findings: list[Finding], not_checked: list[str], scanned: date | None = None) -> None:
+    """`scanned` is the day of a new scan. Without it, the day that was saved before stays."""
+    day = scanned or scan_day(project)
     saved = [{k: v for k, v in asdict(finding).items() if k != "key"} for finding in findings]
-    content = {"format": 1, "findings": saved, "not_checked": not_checked}
+    content = {"format": 1, "scanned": str(day) if day else None, "findings": saved, "not_checked": not_checked}
     write_result(project, RESULTS_FILE, json.dumps(content, indent=2, ensure_ascii=False) + "\n")
 
 
@@ -330,6 +333,14 @@ def load(project: Path) -> tuple[list[Finding], list[str]] | None:
             return None
         return findings, list(content["not_checked"])
     except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def scan_day(project: Path) -> date | None:
+    """When the saved results were found, or None if that isn't known."""
+    try:
+        return date.fromisoformat((read_result(project, RESULTS_FILE) or {}).get("scanned"))
+    except (TypeError, ValueError):
         return None
 
 

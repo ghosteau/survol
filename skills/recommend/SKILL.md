@@ -1,7 +1,7 @@
 ---
 name: recommend
-description: Scans a code project for security problems (dependencies with known vulnerabilities, leaked passwords and keys, risky code, GitHub alerts) and ranks them as urgent, mild or low with a reason for each. Use when the user asks whether a project is safe or secure, wants a security review, scan or audit, asks which security warnings matter or what to fix first, mentions Dependabot alerts, or wants to recheck a Survol finding (an ID such as SV-3f2a1b).
-argument-hint: "[recheck <id>]"
+description: Scans a code project for security problems (dependencies with known vulnerabilities, leaked passwords and keys, risky code, GitHub alerts) and ranks them as urgent, mild or low with a reason for each. Use when the user asks whether a project is safe or secure, wants a security review, scan or audit, asks which security warnings matter or what to fix first, mentions Dependabot alerts, or wants to see Survol's last results or recheck one finding (an ID such as SV-3f2a1b).
+argument-hint: "[recheck <id> | show [id]]"
 ---
 
 # Recommend
@@ -10,7 +10,7 @@ Survol's script finds the problems. You judge how much each one matters in this 
 
 Arguments: $ARGUMENTS
 
-If they start with `recheck`, do only [Recheck](#recheck).
+If they start with `recheck` or `show`, do only [Recheck](#recheck) or [Show](#show).
 
 ## Ground rules
 
@@ -99,3 +99,13 @@ It runs only the check behind that finding. Report what it prints, including wha
 | 0 | Gone. The scanner looked in the same place again and didn't find it |
 | 1 | Still there |
 | 2 | It couldn't check, for example because the file was moved. That is not the same as gone |
+
+## Show
+
+```
+python "${CLAUDE_SKILL_DIR}/scripts/scan.py" show "<project folder>" [id]
+```
+
+It prints the results of the last scan and how old they are, or everything known about one finding. It doesn't scan. If another skill asked for this, go back to that skill now and use the output there. If the user did, pass it on.
+
+Exit code 2 means that there are no results, or that the ID isn't in them.

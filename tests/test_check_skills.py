@@ -36,7 +36,7 @@ class CheckSkillsTest(unittest.TestCase):
             json.dumps({"plugins": [{"name": "survol", "version": marketplace}]}),
         )
 
-    def add_skill(self, folder="vulgarize", name=None, description=GOOD_DESCRIPTION, body="Do it.\n"):
+    def add_skill(self, folder="sample", name=None, description=GOOD_DESCRIPTION, body="Do it.\n"):
         name = folder if name is None else name
         self.write(
             f"skills/{folder}/SKILL.md",
@@ -66,13 +66,13 @@ class CheckSkillsTest(unittest.TestCase):
 
     def test_windows_line_endings_are_fine(self):
         self.add_skill()
-        skill = self.root / "skills/vulgarize/SKILL.md"
+        skill = self.root / "skills/sample/SKILL.md"
         skill.write_bytes(skill.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         self.assertEqual(self.problems(), [])
 
     def test_name_must_match_folder(self):
         self.add_skill(name="explain")
-        self.assert_one_problem("skills/vulgarize/SKILL.md", "folder")
+        self.assert_one_problem("skills/sample/SKILL.md", "folder")
 
     def test_name_must_be_lowercase_with_hyphens(self):
         for name in ("Bad_Name", "-bad", "bad-", "bad--name", "a" * 65):
@@ -100,7 +100,7 @@ class CheckSkillsTest(unittest.TestCase):
 
     def test_missing_frontmatter_is_reported(self):
         self.add_skill()
-        self.write("skills/vulgarize/SKILL.md", "Just text.\n")
+        self.write("skills/sample/SKILL.md", "Just text.\n")
         self.assert_one_problem("frontmatter")
 
     def test_skill_folder_without_skill_file_is_reported(self):

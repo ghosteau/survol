@@ -9,6 +9,7 @@ Survol is for projects and systems that you own or have permission to test. It i
 | Sent to | What |
 |---|---|
 | osv.dev and deps.dev, both run by Google | Package names and versions, including private ones, and file hashes |
+| osv.dev, when you use `explain` | The public IDs of a vulnerability, such as a CVE number |
 | semgrep.dev | The request for rules. Usage metrics are switched off |
 | Anthropic | The code Claude reads and the findings, as in any Claude session |
 

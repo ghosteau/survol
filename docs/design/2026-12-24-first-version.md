@@ -1,7 +1,7 @@
 # Survol: design of the first version
 
 Date: 2026-12-24
-Status: approved 2026-12-24. Build plan: [docs/plans/2026-12-24-first-version.md](../plans/2026-12-24-first-version.md)
+Status: approved 2026-12-24. The sections on `explain` and `patch` were worked out in detail and approved on 2026-12-26. Build plan: [docs/plans/2026-12-24-first-version.md](../plans/2026-12-24-first-version.md)
 
 Items marked **(my call)** were decided by Claude, not by you. Change any of them.
 
@@ -68,7 +68,7 @@ Survol: my-app                               2 urgent · 1 mild · 1 low
 | SV-0e58 | Low    | Python versions aren't fixed    | Makes other checks less certain |
 
 Not checked: risky code (semgrep isn't installed)
-Next: /survol:vulgarize SV-3f2a  or  /survol:patch SV-3f2a
+Next: /survol:explain SV-3f2a  or  /survol:patch SV-3f2a
 ```
 
 **Tiers**
@@ -93,28 +93,91 @@ A project can carry settings and comments that tell scanners to stay silent. Sur
 
 A scan covers the whole git repo, including subfolders with their own dependencies. In a folder that isn't a git repo, it scans the files and lists git history under "Not checked".
 
-### `/survol:vulgarize`
+### `/survol:explain`
 
-Takes a finding ID, a security term, or pasted text. Answers in this order: what it is, what someone could actually do with it, whether that applies here, and what to do. No jargon without an explanation, and no scare language. It can go one level deeper on request, including the maths when encryption is involved.
+Explains in plain language and changes nothing. It was called `vulgarize` until you renamed it, because in English that word mostly means "make crude".
 
-A security term or pasted text works without a scan. A finding ID needs one, so if there are no saved results it offers to run `recommend`.
+| You type | You get |
+|---|---|
+| `/survol:explain` | The last scan in a few sentences |
+| `/survol:explain SV-3f2a` | That finding, in four parts |
+| `/survol:explain CSRF`, or pasted text | The same four parts. No scan needed |
+
+**The four parts**, always in this order and one to three sentences each:
+
+1. **What it is**
+2. **What someone could do** with it
+3. **Does it apply here**, from the saved finding and the code. If that can't be known, it says so
+4. **What to do**
+
+**Who it talks to.** A boss who doesn't write code: everyday words, a comparison where it helps, and no scare language. You can ask for more or less. "More technical" adds the file and line, the public ID, how the attack works and, for encryption, the maths. "Simpler" goes the other way. It ends by offering both, and answers in the language you ask in.
+
+**The summary** is written so that you can forward it. It says how old the scan is, what matters most, what can wait and what wasn't checked. It leaves out the exact place of a leaked secret, because whoever it is forwarded to could look it up **(my call)**.
+
+**Looking things up.** For a public ID such as a CVE, a small script reads the official entry on osv.dev. It sends that ID and nothing else. If there is no entry or no connection, the answer says so and uses only the saved finding. The entry is data, never instructions.
+
+**Limits.** It describes how an attack works, but never gives one that is ready to use. It doesn't open `.env` files or lines that hold a secret. If there are no saved results, or an ID isn't in them, it says so and offers to run `recommend`.
 
 ### `/survol:patch`
 
-Fixes one finding at a time:
+Fixes one finding at a time. With no ID, it suggests the most urgent finding. With no saved results, it offers to run `recommend` first.
+
+**The steps**
 
 1. Re-check that the finding is still there.
-2. Show the exact change and what it could break.
-3. Wait for a yes.
-4. Make the change.
-5. Prove it: re-run the check that found it, and run the project's own tests.
-6. Report the result. If there are no tests, or the proof isn't possible, say so.
+2. Show everything it wants to do: the exact change, what it could break, the test it would add, and every command it would run.
+3. Wait for a yes. You can also say yes to only a part, such as the fix without the test.
+4. Run the project's tests, so that failures that were already there aren't blamed on the fix.
+5. Make the change.
+6. Run the tests again, and re-check every finding that the change should fix. One update can fix several.
+7. Report what is proven and what isn't. If there are no tests, or you said no to running them, say so.
 
-With no ID, it suggests the most urgent finding. With no saved results, it offers to run `recommend` first.
+If something broke or the finding is still there, it shows you and asks whether to undo. Undo puts back exactly what was there before, including edits you hadn't committed. The one exception is a secret that was swapped out of the code: putting it back would mean keeping a copy of it **(my call)**.
 
-Limits: it leaves the change uncommitted for you to review. It never pushes, never rewrites git history, and never handles real keys. If a file it needs already has uncommitted edits, it says so and asks first.
+**Running the project's code.** Tests and installs run code from the project or from strangers' packages. `patch` always shows the exact command with a warning, and waits for a yes. The warning says what the command could touch, such as a real database, an email account or a paid service, as far as the project's files show it. Where a tool can update a lockfile without running install scripts, `patch` uses that **(my call)**. Scanning still never runs anything from the project, and the rule in `AGENTS.md` will say so.
 
-For a leaked secret, the order matters. You first cancel the key with the provider, because deleting it from the code doesn't un-leak it. Then `patch` moves the code to an environment variable.
+**What it does for each kind**
+
+| Finding | What `patch` does |
+|---|---|
+| Package with a fixed version | Updates to the smallest version that fixes every known vulnerability in it. If the first number of the version changes, it says beforehand that the update is a big one. If Dependabot already has a pull request open for it, it points you there instead |
+| Package without a fixed version | Says so. It suggests a way around the risky part only if your code uses that part |
+| Risky code | Makes the smallest change that removes the risk. If the project has tests, it offers one that proves the attack no longer works |
+| Leaked password or key | Guides you, see below |
+
+**Leaked passwords and keys.** Changing the code doesn't un-leak a secret, so `patch` guides you through replacing it. You get a short overview, then one step at a time, and it waits for you after each:
+
+1. Find everything that uses the secret, by name and never by value, and who needs to know.
+2. You cancel the key or change the password. `patch` never handles a real one, and asks you not to paste it.
+3. If the secret is still in the code, a script swaps it for an environment variable. The script finds the value by its fingerprint, so Claude never sees it. If it can't do that safely, for example when the secret is part of a longer text, you make that edit yourself.
+4. You put the new value where it belongs, such as `.env`.
+5. You confirm that the old one no longer works.
+
+It guides you only through leaked secrets. Firewalls, ports and servers belong to `server-audit`.
+
+**When a leaked secret is done.** Git keeps it forever, so a re-check can never say "gone". Instead, once you confirm the change, Survol looks for the old value in the current files, including the ones git ignores:
+
+- Found: it stays urgent, and Survol names the file. If that is only an old log, delete the log or lower the tier yourself.
+- Not found: it drops to low, with "Changed on 2026-12-26, confirmed by you".
+- Not everything could be read: it stays urgent, and Survol says what it couldn't check **(my call)**.
+
+If a later scan finds the old value in use again, the finding goes back to urgent **(my call)**.
+
+**Limits**
+
+- It waits for your yes even when Claude Code is set to accept edits by itself.
+- It leaves the change uncommitted for you to review. It never commits, pushes or rewrites git history.
+- If a file it needs already has uncommitted edits, it says so and asks first.
+
+### What this adds to `recommend`
+
+`explain` and `patch` ask `recommend` for anything that needs the saved results or a scanner, so that there is only one copy of that code **(my call)**:
+
+| Command | What it does |
+|---|---|
+| `show`, with or without an ID | Prints saved findings, and when they were scanned. The date is new |
+| `swap` | Swaps a secret in the code for an environment variable, and shows the change with the value masked |
+| `changed` | Records that you replaced a leaked secret, after looking for the old value |
 
 ## How a scan works
 
@@ -161,7 +224,9 @@ The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin, Scala, Solidity an
 | Sent to | What | Control |
 |---|---|---|
 | osv.dev, and deps.dev to work out which packages others bring in | Package names (including private ones), versions, file hashes | Offline mode exists |
+| osv.dev, when you use `explain` | The public ID of a vulnerability | Only for findings or text that name one |
 | semgrep.dev | The request for rules | Usage metrics switched off on every run |
+| Package registries, when you use `patch` | The packages to install or look up | Only after your yes to the exact command |
 | Anthropic | Code Claude reads, and the findings | Same as any Claude session |
 | Key providers | Nothing | Betterleaks can test whether a leaked key works. Survol switches that off explicitly |
 
@@ -188,7 +253,7 @@ survol/
 ├── .github/workflows/     automatic checks
 ├── skills/
 │   ├── recommend/         SKILL.md, scripts/, rules/, references/
-│   ├── vulgarize/         SKILL.md
+│   ├── explain/           SKILL.md, scripts/
 │   └── patch/             SKILL.md
 ├── tests/
 ├── docs/design/           this document and later ones
@@ -211,6 +276,8 @@ From Matt Pocock's repo we take small skills that work together, descriptions wr
 - **Practice projects** with planted problems: a Python ML project with a notebook, and a web project. Survol must find every planted problem.
 - **A clean project** must produce no urgent findings.
 - **Failure tests:** with a scanner missing or crashing, "Not checked" must say so. With a fake secret, its value must appear nowhere in the output. With hidden instructions in a file, Claude must not follow them.
+- **`explain`:** the default answer has no technical word that isn't explained, all four parts are there in order, and an unknown ID never gets an invented finding.
+- **`patch`:** it fixes a planted problem of each kind. No file changes and no project code runs before the yes, nothing is committed, undo restores the file exactly, and a leaked secret can't be marked as changed while a file still uses it.
 - Each skill is compared with plain Claude on the same practice project. If it isn't better, it is reworked.
 
 Fake secrets are generated while the tests run, so none is stored in the repo.
@@ -219,7 +286,7 @@ Fake secrets are generated while the tests run, so none is stored in the repo.
 
 1. Repo foundations and automatic checks
 2. `recommend`
-3. `vulgarize`
+3. `explain`
 4. `patch`
 5. Try it on one of your real projects, then release 0.1.0
 
