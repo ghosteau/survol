@@ -7,6 +7,7 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date
 from pathlib import Path
@@ -30,6 +31,10 @@ TEST_WORDS = {"test", "tests", "testing", "testdata", "e2e", "spec", "specs", "f
 EXAMPLE_WORDS = {"example", "examples", "sample", "samples", "doc", "docs", "documentation", "readme", "md", "rst"}
 PATH_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 SHORTEST_SECRET = 4
+LONG_WORD = 1000  # characters: probably a whole file written on one line
+PRIVATE_KEY = re.compile(
+    r"-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY.*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----", re.DOTALL
+)
 
 
 class ResultsFolderError(Exception):
@@ -247,21 +252,32 @@ def rank_secrets(findings: list[Finding]) -> None:
             finding.plain_title = ""  # its own title names the provider
 
 
-def repeats_a_secret(text: str, findings: list[Finding]) -> bool:
-    """Does this text hold the value of a leaked secret? Compares hashes, because the values aren't kept."""
-    leaked = tuple(finding.id.removeprefix("SV-") for finding in findings if finding.kind == "secret")
-    if not leaked:
-        return False
-    candidates = set()
+def possible_values(text: str) -> Iterator[str]:
+    """Every part of a text that could be a password or a key."""
+    for key in PRIVATE_KEY.findall(text):
+        yield from (key, key.replace("\n", "\r\n"))
     for word in text.split():
-        starts = [0, *(match.end() for match in re.finditer(r"[\"'`(<\[{=:,;@]", word))]
-        ends = [len(word), *(match.start() for match in re.finditer(r"[\"'`)>\]},;.:@!?]", word))]
-        candidates |= {word[start:end] for start in starts for end in ends if end - start >= SHORTEST_SECRET}
-    for candidate in candidates:
-        key = hashlib.sha256(candidate.encode(errors="surrogatepass")).hexdigest()  # what betterleaks reports
-        if fingerprint(Finding("secret", "", "", "", key, "")).startswith(leaked):
-            return True
-    return False
+        if len(word) > LONG_WORD:  # every start with every end would take long, and one could fit an ID by chance
+            for quote in "\"'`":
+                yield from (part.rstrip("\\") for part in word.split(quote))
+            continue
+        starts = [0, *(match.end() for match in re.finditer(r"[\"'`(<\[{=:,;@&|]", word))]
+        ends = [len(word), *(match.start() for match in re.finditer(r"[\"'`)>\]},;.:@!?&|\\]", word))]
+        # One at a time: all of them together can take more memory than there is.
+        yield from (word[start:end] for start in starts for end in ends if end - start >= SHORTEST_SECRET)
+
+
+def is_leaked(value: str, secrets: list[Finding]) -> bool:
+    """Is this the value of one of these secrets? Compares hashes, because the values aren't kept."""
+    key = hashlib.sha256(value.encode(errors="surrogatepass")).hexdigest()  # what betterleaks reports
+    leaked = tuple(finding.id.removeprefix("SV-") for finding in secrets)
+    return fingerprint(Finding("secret", "", "", "", key, "")).startswith(leaked)
+
+
+def repeats_a_secret(text: str, findings: list[Finding]) -> bool:
+    """Does this text hold the value of a leaked secret?"""
+    secrets = [finding for finding in findings if finding.kind == "secret"]
+    return bool(secrets) and any(is_leaked(value, secrets) for value in possible_values(text))
 
 
 def by_tier(findings: list[Finding]) -> list[Finding]:
@@ -354,10 +370,12 @@ def load_choices(project: Path) -> dict[str, dict]:
     }
 
 
-def save_choice(project: Path, finding: Finding) -> None:
+def save_choice(project: Path, finding: Finding, changed: date | None = None) -> None:
+    """`changed` is the day you replaced a leaked secret."""
     choices = load_choices(project)
     choices[finding.id] = {
         "tier": finding.tier, "reason": finding.reason,
         "vulnerabilities": [i for hole in finding.vulnerabilities for i in hole["ids"]],
+        **({"changed": str(changed)} if changed else {}),
     }
     write_result(project, CHOICES_FILE, json.dumps(choices, indent=2, ensure_ascii=False) + "\n")

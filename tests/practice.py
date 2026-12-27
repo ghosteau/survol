@@ -1,4 +1,4 @@
-"""Builds three small projects to try Survol on. Two have planted problems.
+"""Builds four small projects to try Survol on. Three have planted problems.
 
     python tests/practice.py <folder>
 
@@ -92,6 +92,31 @@ def make_web_project(folder: Path) -> str:
     return key
 
 
+def make_tested_project(folder: Path) -> str:
+    """Price tools with tests that pass, to try fixes on. One file has uncommitted edits. Returns the leaked key."""
+    key = fake_key()
+    write(folder, {
+        "README.md": "# Price tools\n\nCustomers type a sum and see the total. Run the tests with `python -m unittest`.\n",
+        "requirements.txt": "requests==2.19.1\n",
+        "settings.py": f'"""Where the price list lives."""\n\nPRICE_LIST = "prices.csv"\nGITHUB_TOKEN = "{key}"\n',
+        "prices.py": 'def total(sum_text):\n    """The result of a sum that a customer typed."""\n    return eval(sum_text)\n',
+        "publish.py": (
+            "import settings\n\n\ndef headers():\n"
+            '    return {"Authorization": f"Bearer {settings.GITHUB_TOKEN}"}\n'
+        ),
+        "report.ipynb": notebook("import pickle", "with open('sales.pkl', 'rb') as file:\n    sales = pickle.load(file)"),
+        "test_prices.py": (
+            "import unittest\n\nimport prices\n\n\nclass TotalTest(unittest.TestCase):\n"
+            "    def test_adds(self):\n        self.assertEqual(prices.total('2 + 3'), 5)\n\n"
+            "    def test_multiplies_first(self):\n        self.assertEqual(prices.total('1 + 2 * 3.5'), 8)\n"
+        ),
+    })
+    commit(folder, "Price tools")
+    with (folder / "prices.py").open("a", encoding="utf-8", newline="\n") as file:
+        file.write('\n\ndef with_tax(price):\n    """Not committed yet."""\n    return price * 1.2\n')
+    return key
+
+
 def make_clean_project(folder: Path) -> None:
     write(folder, {
         "README.md": "# Word counter\n",
@@ -105,5 +130,6 @@ if __name__ == "__main__":
     target = Path(sys.argv[1])
     make_ml_project(target / "ml")
     make_web_project(target / "web")
+    make_tested_project(target / "tested")
     make_clean_project(target / "clean")
-    print(f"Built ml, web and clean in {target}")
+    print(f"Built ml, web, tested and clean in {target}")

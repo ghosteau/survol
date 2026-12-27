@@ -73,6 +73,36 @@ class PracticeTest(support.ProjectTest):
         self.assertTrue(repeats_a_secret(f"the password is {password}.", findings), "betterleaks changed its hashes")
         self.assertNotIn(password, output.getvalue())
 
+    def test_leaked_key_from_swap_to_changed_and_back(self):
+        key = practice.make_tested_project(self.project)
+        practice.write(self.project, {".gitignore": ".env\n", ".env": f"GITHUB_TOKEN={key}\n"})
+        output = io.StringIO()
+
+        def run(command, *more):
+            with contextlib.redirect_stdout(output):
+                return scan.main([command, str(self.project), *more])
+
+        def leak():
+            [finding] = [f for f in load(self.project)[0] if f.kind == "secret"]
+            return finding
+
+        run("scan")
+        identifier, settings = leak().id, self.project / "settings.py"
+        self.assertEqual(run("swap", identifier, "GITHUB_TOKEN"), 0)
+        self.assertIn(key, settings.read_text(encoding="utf-8"))
+        self.assertEqual(run("swap", identifier, "GITHUB_TOKEN", "--write"), 0)
+        self.assertEqual(settings.read_text(encoding="utf-8"), '"""Where the price list lives."""\n\nimport os\n\n'
+                         'PRICE_LIST = "prices.csv"\nGITHUB_TOKEN = os.environ["GITHUB_TOKEN"]\n')
+        self.assertEqual(run("changed", identifier), 1)
+        self.assertEqual(leak().tier, "urgent")
+        for value, tier in ((support.fake_key(), "low"), (key, "urgent")):
+            practice.write(self.project, {".env": f"GITHUB_TOKEN={value}\n"})
+            if tier == "low":
+                self.assertEqual(run("changed", identifier), 0)
+            run("scan")
+            self.assertEqual((leak().id, leak().tier), (identifier, tier))
+        self.assertNotIn(key, output.getvalue())
+
     def test_recheck_only_says_gone_after_a_real_fix(self):
         gone, still_there, could_not_check = 0, 1, 2
         pickle, requests, idna, key = "app.py", "requests", "idna", "config.py"

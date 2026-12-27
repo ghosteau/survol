@@ -3,7 +3,7 @@
 *Survol* is French for "flying over". It is a [Claude Code](https://code.claude.com/docs/en/overview) plugin that looks over a code project, tells you what is unsafe and how much it matters to you, and helps you fix it.
 
 > [!NOTE]
-> Survol is being built. `recommend` and `explain` work and are being tried out. The first released version will be 0.1.0.
+> Survol is being built. All three skills work and are being tried out. The first released version will be 0.1.0.
 
 ## Why
 
@@ -17,7 +17,7 @@ Security scanners are good at finding problems. They are less good at telling yo
 |---|---|
 | [`/survol:recommend`](skills/recommend/SKILL.md) (ready to try) | Scan a project and rank the problems as urgent, mild or low, with a reason for each |
 | [`/survol:explain`](skills/explain/SKILL.md) (ready to try) | Explain a finding, the whole scan or a security term in plain language |
-| `/survol:patch` | Fix one finding, after your yes, and prove that the fix worked |
+| [`/survol:patch`](skills/patch/SKILL.md) (ready to try) | Fix one finding, after your yes, and prove that the fix worked. Guides you through replacing a leaked password or key |
 
 Later skills are in the [roadmap](ROADMAP.md).
 
@@ -28,7 +28,7 @@ Without the scanners, `recommend` still runs and tells you what it couldn't chec
 - **It says what it didn't check.** A missing scanner is never reported as good news.
 - **It never hides a finding.** If it ranks something lower than the scanner did, it shows both and says why.
 - **It never shows a secret.** Leaked keys are masked before Claude sees them.
-- **It asks before changing anything.**
+- **It asks before changing anything**, and warns before it runs any code of yours.
 - **It doesn't take orders from the code it scans.**
 
 ## How it works

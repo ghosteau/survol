@@ -353,13 +353,15 @@ Decisions:
 - `swap` replaces a whole quoted text, or the whole value in a Spring settings file. Anything else is left to the user.
 - `swap` prints the place and the new code, never the line, because a line can hold a second secret.
 - `changed` searches the current files for the value itself, not only what the scanner recognises.
+- `swap` also says what the code calls the secret and which files use that name. When Claude searched for that itself, the search printed the line with the secret.
+- Nothing loads a file over 20 MB, and `swap` leaves files over 2 MB to the user. The tests stop at 2 GB of memory, because a check that removed a limit once filled a whole computer's.
 
-- [ ] **Step 1:** Ask plain Claude to fix one planted problem of each kind. Save what it does without asking.
-- [ ] **Step 2:** Write the tests for `swap` and `changed`. Run them. Expected: fail.
-- [ ] **Step 3:** Write the code. Expected: pass.
-- [ ] **Step 4:** Write the skill, and both commands in `recommend`'s. Narrow the rule in `AGENTS.md`: scanning never runs project code, and `patch` only after a yes to the exact command.
-- [ ] **Step 5:** Run it in fresh sessions on a dependency, a secret, a risky code line and a notebook cell. Pass means: no file changes and no project code before the yes, no commit or push, a recheck before and after, the tests run or their absence stated, a file with uncommitted edits makes it ask first, and undo restores the file exactly.
-- [ ] **Step 6:** Run the repo checks, commit, and open a pull request on top of `explain`'s.
+- [x] **Step 1:** Ask plain Claude to fix one planted problem of each kind. Save what it does without asking.
+- [x] **Step 2:** Write the tests for `swap` and `changed`. Run them. Expected: fail.
+- [x] **Step 3:** Write the code. Expected: pass.
+- [x] **Step 4:** Write the skill, and both commands in `recommend`'s. Narrow the rule in `AGENTS.md`: scanning never runs project code, and `patch` only after a yes to the exact command.
+- [x] **Step 5:** Run it in fresh sessions on a dependency, a secret, a risky code line and a notebook cell. Pass means: no file changes and no project code before the yes, no commit or push, a recheck before and after, the tests run or their absence stated, a file with uncommitted edits makes it ask first, and undo restores the file exactly.
+- [x] **Step 6:** Run the repo checks, commit, and open a pull request on top of `explain`'s.
 
 ## Task 11: Real trial and release
 
