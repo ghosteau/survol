@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import support
 import practice
 import scan
+from check_code import check_code
 from findings import load, repeats_a_secret
 
 
@@ -44,16 +45,40 @@ class PracticeTest(support.ProjectTest):
 
         planted = {
             "ml": {("secret", "config.py", 1), ("dependency", "requirements.txt", "requests"), ("code", "app.py", 11),
-                   ("code", "train.py", 4), ("code", "train.py", 5), ("code", "explore.ipynb", 2)},
+                   ("code", "train.py", 4), ("code", "train.py", 5), ("code", "explore.ipynb", 2),
+                   ("code", ".github/dependabot.yml", 3)},
             "web": {("secret", "deploy.js", 1), ("dependency", "package-lock.json", "lodash"),
                     ("code", "server.js", 6), ("hygiene", ".env", 1)},
         }
         for name, problems in planted.items():
             self.assertLessEqual(problems, set(found[name]), name)
+        self.assertIn("torch==2.13.0 (in requirements.txt)", output.getvalue())
+        self.assertIn("3 days", found["ml"]["code", ".github/dependabot.yml", 3]["reason"], "semgrep renamed the rule")
         self.assertFalse(found["web"]["secret", "deploy.js", 1]["in_files"])
         self.assertEqual([f for f in found["clean"].values() if f["tier"] == "urgent"], [])
         for secret in (key, old_key):
             self.assertNotIn(secret, everything)
+
+    def test_own_rules_know_when_a_pytorch_file_can_run_code(self):
+        """From version 2.6 on, PyTorch only runs code in a file for a call that asks for it."""
+        by_version, always = "torch-load-may-run-code", ("torch-load-own-unpickler", "torch-load-safety-off")
+        calls = {
+            "torch.load(path)": by_version,
+            "torch.load(path, map_location='cpu', mmap=True)": by_version,
+            "torch.load(path, pickle_module=dill)": always[0],
+            "torch.load(path, 'cpu', dill)": always[0],
+            "torch.load(path, weights_only=False)": always[1],
+            "torch.load(path, pickle_module=dill, weights_only=False)": always[1],
+            "torch.load(path, weights_only=True)": None,
+            "torch.save(model, path)": None,
+        }
+        practice.write(self.project, {"load.py": "import dill\nimport torch\n" + "\n".join(calls) + "\n"})
+        found = {finding.line: finding for finding in check_code(self.project).findings}
+        lines = dict(enumerate(calls.values(), start=3))
+        self.assertEqual({line: finding.rule for line, finding in found.items()},
+                         {line: rule for line, rule in lines.items() if rule})
+        for line, finding in found.items():
+            self.assertEqual("before PyTorch 2.6" in finding.title, lines[line] == by_version, finding.title)
 
     def test_committed_password_that_is_still_used(self):
         password = "Vq7#mL" + support.fake_key()[4:14]

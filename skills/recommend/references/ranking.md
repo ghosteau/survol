@@ -30,6 +30,8 @@ If you find no evidence either way, keep the scanner's tier and say that you fou
 
 **Risky code.** Follow the value back to where it comes from. The same line is urgent when it takes a visitor's input and mild when it only takes the user's own files. Raise a scanner's `mild` when a stranger controls the input.
 
+**A setting that is missing.** What counts is what happens without it. That changes between versions, and the rule doesn't know which one this project uses. Say that nothing protects the project only if you know what its version does by itself.
+
 ## What Survol ranks itself
 
 You need this to explain a row, not to rank one.
@@ -45,4 +47,4 @@ You need this to explain a row, not to rank one.
 
 Only the user can change these, with `set-tier`, because only they know whether a value was changed or was ever real.
 
-**Good hygiene.** `low`. A secret in a file that git ignores is where it should be.
+**Good hygiene.** `low`. A secret in a file that git ignores is where it should be. A Dependabot file without a waiting time gets GitHub's own.

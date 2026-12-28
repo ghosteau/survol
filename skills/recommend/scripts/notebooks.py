@@ -71,6 +71,11 @@ def read_cells(notebook: Path) -> list[dict]:
     return cells
 
 
+def source_of(cell: dict) -> str:
+    source = cell.get("source", "")
+    return "".join(map(str, source)) if isinstance(source, list) else str(source)
+
+
 def extract_notebook(notebook: Path, target: Path) -> CellMap:
     """Write the Python cells to `target`, one after the other, and say which line is which cell."""
     cells = CellMap()
@@ -78,8 +83,7 @@ def extract_notebook(notebook: Path, target: Path) -> CellMap:
     for number, cell in enumerate(read_cells(notebook), start=1):
         if cell.get("cell_type") != "code":
             continue
-        source = cell.get("source", "")
-        code = ("".join(map(str, source)) if isinstance(source, list) else str(source)).splitlines()
+        code = source_of(cell).splitlines()
         if code and code[0].startswith("%%") and not code[0].startswith(PYTHON_CELL_MAGICS):
             cells.left_out += 1
             continue

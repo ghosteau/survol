@@ -11,6 +11,7 @@ from pathlib import Path
 from files import project_files, read_text, relative
 from findings import CheckResult, Finding, some_of, worst
 from notebooks import CellMap, NotebookError, extract_notebook
+from pytorch import pytorch_facts
 from tools import run_tool, why_failed
 
 OWN_RULES = Path(__file__).resolve().parents[1] / "rules" / "ml.yaml"
@@ -21,6 +22,18 @@ EXTRA_RULES = {
     ".py": "p/python",
     ".js": "p/javascript", ".jsx": "p/javascript", ".mjs": "p/javascript", ".cjs": "p/javascript",
     ".ts": "p/typescript", ".tsx": "p/typescript",
+}
+REPLACED_RULES = (
+    "generic.secrets.",  # secrets have their own check
+    "trailofbits.python.pickles-in-pytorch.",  # flags torch.load with the safe setting on too, and torch.save
+)
+# A setting that is missing, where the default is already good. There is nothing to judge, so Survol ranks it.
+GOOD_BY_DEFAULT = {
+    "package_managers.dependabot.dependabot-missing-cooldown.dependabot-missing-cooldown": (
+        "Dependabot has no waiting time of its own",
+        "GitHub already waits 3 days before it suggests a new version. A longer wait gives others more time to "
+        "notice a bad one",
+    ),
 }
 COVERED = {*EXTRA_RULES, ".java", ".go", ".rb", ".php", ".cs", ".kt", ".kts", ".scala", ".sol", ".tf"}
 # semgrep also lists many of these as scanned, but hardly any of its rules look at them.
@@ -53,9 +66,9 @@ def is_valid_python(file: Path) -> bool:
 
 
 def is_wanted(match: dict) -> bool:
-    """Leave out rules that aren't about security, and secrets, which have their own check."""
+    """Leave out rules that aren't about security, and the ones that Survol has something better for."""
     category = match["extra"].get("metadata", {}).get("category", "security")
-    return category == "security" and not match["check_id"].startswith("generic.secrets.")
+    return category == "security" and not match["check_id"].startswith(REPLACED_RULES)
 
 
 def describe(rule: str, metadata: dict) -> tuple[str, str, str]:
@@ -111,6 +124,9 @@ def read_semgrep(report: dict, project: Path, cells: Path, notebooks: dict[str, 
             severity=match["extra"]["severity"], path=path, line=line, cell=cell,
             weakness=weakness,
         ))
+        if rule in GOOD_BY_DEFAULT:
+            findings[-1].severity = "INFO"
+            findings[-1].plain_title, findings[-1].reason = GOOD_BY_DEFAULT[rule]
     return join_same_weakness(findings)
 
 
@@ -175,6 +191,8 @@ def check_code(project: Path) -> CheckResult:
             return outcome
 
         outcome.findings = read_semgrep(report, project, cells, notebooks)
+        if any(finding.rule == "torch-load-may-run-code" for finding in outcome.findings):
+            outcome.facts = pytorch_facts(project, files)
         report_gaps(outcome, report, project, cells, code, notebooks)
     return outcome
 

@@ -95,6 +95,27 @@ class ScanTest(support.ProjectTest):
         self.assertEqual(len(self.saved()), 3)
         self.assertTrue(all(identifier in output for identifier in self.saved()))
 
+    def test_finding_that_depends_on_a_version_says_so(self):
+        _, output = self.run_scan("scan", code=[risky("torch.load(path)", "torch-load-may-run-code"), risky()])
+        entries = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+        self.assertEqual(sorted("From 2.6 on" in entry.get("what_decides", "") for entry in entries), [False, True])
+
+    def test_code_with_a_tier_of_yours_still_gets_a_title(self):
+        self.run_scan("scan", code=[risky()])
+        self.run_scan("set-tier", self.only_id(), "low", "Only I use it")
+        self.assertIn('"tier_set_by": "the user', self.run_scan("scan", code=[risky()])[1].split("To rank (1)")[1])
+
+    def test_code_that_survol_ranked_itself_is_not_left_to_rank(self):
+        settled = risky("- package-ecosystem: pip", path="dependabot.yml", severity="INFO", reason="GitHub waits by itself")
+        _, output = self.run_scan("scan", code=[settled, risky()])
+        ranked, to_rank = output.split("To rank (1)")
+        self.assertIn(f"{self.only_id_in('dependabot.yml')}, low", ranked)
+        self.assertIn("GitHub waits by itself", ranked)
+        self.assertNotIn("dependabot.yml", to_rank)
+        _, output = self.rank({"id": self.only_id_in("app.py"), "tier": "mild", "reason": "Only local"})
+        self.assertIn("GitHub waits by itself", output)
+        self.assertNotIn("kept the scanner's tier", output)
+
     def test_check_that_breaks_is_not_checked_and_keeps_its_message_private(self):
         def broken(project):
             raise ValueError("token ghp_secret")
