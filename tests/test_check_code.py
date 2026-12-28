@@ -159,6 +159,30 @@ class CheckCodeTest(support.ProjectTest):
         self.write("a.py", "x = 1\n")
         self.assertEqual(self.check([match("generic.secrets.security.token", "a.py", 1)]).findings, [])
 
+    def test_rule_that_also_flags_the_safe_setting_is_left_to_survols_own(self):
+        self.write("a.py", "torch.load(path, weights_only=True)\ntorch.load(path)\n")
+        general = "trailofbits.python.pickles-in-pytorch.pickles-in-pytorch"
+        cwe = {"cwe": "CWE-502: Untrusted Data", "category": "security"}
+        own = {"title": "Model file loaded", "cwe": "CWE-502: Untrusted Data"}
+        [finding] = self.check([match(general, "a.py", 1, metadata=cwe), match(general, "a.py", 2, metadata=cwe),
+                                match("rules.torch-load", "a.py", 2, severity="WARNING", metadata=own)]).findings
+        self.assertEqual((finding.line, finding.rule, finding.tier), (2, "torch-load", "mild"))
+
+    def test_dependabot_without_a_waiting_time_is_ranked_by_survol(self):
+        self.write(".github/dependabot.yml", "version: 2\nupdates:\n  - package-ecosystem: pip\n")
+        rule = "package_managers.dependabot.dependabot-missing-cooldown.dependabot-missing-cooldown"
+        [finding] = self.check([match(rule, ".github/dependabot.yml", 3, severity="MEDIUM")]).findings
+        self.assertEqual(finding.tier, "low")
+        self.assertIn("3 days", finding.reason)
+
+    def test_versions_of_pytorch_are_named_when_they_matter(self):
+        self.write("a.py", "torch.load(path)\neval(x)\n")
+        self.write("requirements.txt", "torch==2.13.0\n")
+        own = {"title": "Model file loaded", "cwe": "CWE-502: Untrusted Data"}
+        result = self.check([match("rules.torch-load-may-run-code", "a.py", 1, metadata=own)])
+        self.assertIn("torch==2.13.0", result.facts[0])
+        self.assertEqual(self.check([match("x.eval", "a.py", 2)]).facts, [])
+
     def test_rules_that_arent_about_security_are_left_out(self):
         self.write("a.py", "x = 1\n")
         self.assertEqual(self.check([match("x.slow", "a.py", 1, metadata={"category": "performance"})]).findings, [])

@@ -217,6 +217,10 @@ Notebooks aren't on semgrep's list of supported formats. The script copies the c
 
 Survol ships its own small set of semgrep rules for risks in ML projects: unsafe `torch.load`, `pickle` and `joblib` loading, and `trust_remote_code=True`. General rules are fetched from semgrep when a scan runs, with extra ones for Python, JavaScript and TypeScript. They aren't copied into the repo, because their licence is more restrictive than ours.
 
+Survol leaves out the general rule for PyTorch, `pickles-in-pytorch`, and uses its own instead. The general one also flags `torch.load` with the safe setting on, so following the advice wouldn't make the finding go away.
+
+A rule can also be out of date: it says that a setting is missing, while newer versions are safe without it. The script then finds what decides it, such as the PyTorch versions that the project names, and prints it beside the finding. Where nothing is left to judge, Survol ranks the finding itself, as low.
+
 The general rules also cover Java, Go, Ruby, PHP, C#, Kotlin, Scala, Solidity and Terraform, though less deeply. Languages with few or no rules, such as C, Rust and Swift, still get the dependency and secret checks. For risky code they are listed under "Not checked".
 
 ### What leaves your computer

@@ -17,7 +17,7 @@
    "extra": {
     "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
     "metadata": {
-     "title": "Model file loaded without the safe setting",
+     "title": "Model file loaded in a way that can run hidden code before PyTorch 2.6",
      "cwe": "CWE-502: Deserialization of Untrusted Data",
      "references": [
       "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
@@ -45,7 +45,7 @@
    "extra": {
     "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
     "metadata": {
-     "title": "Model file loaded without the safe setting",
+     "title": "Model file loaded in a way that can run hidden code before PyTorch 2.6",
      "cwe": "CWE-502: Deserialization of Untrusted Data",
      "references": [
       "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
@@ -101,7 +101,7 @@
    "extra": {
     "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
     "metadata": {
-     "title": "Model file loaded without the safe setting",
+     "title": "Model file loaded in a way that can run hidden code before PyTorch 2.6",
      "cwe": "CWE-502: Deserialization of Untrusted Data",
      "references": [
       "https://docs.pytorch.org/docs/stable/generated/torch.load.html"
@@ -271,7 +271,7 @@
    "extra": {
     "message": "Loading a PyTorch file can run code hidden in it on versions before 2.6.",
     "metadata": {
-     "title": "Model file loaded without the safe setting",
+     "title": "Model file loaded in a way that can run hidden code before PyTorch 2.6",
      "cwe": "CWE-502: Deserialization of Untrusted Data",
      "references": [
       "https://docs.pytorch.org/docs/stable/generated/torch.load.html"

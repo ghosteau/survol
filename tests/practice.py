@@ -44,6 +44,8 @@ def make_ml_project(folder: Path) -> str:
     write(folder, {
         "README.md": "# Leaf classifier\n\nVisitors upload a photo and the model names the plant.\n",
         "requirements.txt": "flask==3.1.3\nrequests==2.19.1\ntorch==2.13.0\ntransformers==5.14.1\n",
+        ".github/dependabot.yml": ("version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n"
+                                   "    schedule:\n      interval: weekly\n"),
         "config.py": f'GITHUB_TOKEN = "{key}"\nMODEL_FOLDER = "models"\n',
         "app.py": (
             "import pickle\n\nfrom flask import Flask, request\n\napp = Flask(__name__)\n\n\n"

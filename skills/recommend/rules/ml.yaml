@@ -5,11 +5,27 @@ rules:
     severity: WARNING
     message: Loading a PyTorch file can run code hidden in it on versions before 2.6.
     metadata:
-      title: Model file loaded without the safe setting
+      title: Model file loaded in a way that can run hidden code before PyTorch 2.6
       cwe: "CWE-502: Deserialization of Untrusted Data"
       references: ["https://docs.pytorch.org/docs/stable/generated/torch.load.html"]
     patterns:
       - pattern: torch.load(...)
+      - pattern-not: torch.load(..., weights_only=$SETTING, ...)
+      - pattern-not: torch.load(..., pickle_module=$MODULE, ...)
+      - pattern-not: torch.load($FILE, $DEVICE, $MODULE, ...)
+
+  - id: torch-load-own-unpickler
+    languages: [python]
+    severity: WARNING
+    message: With a pickle_module of its own, loading a PyTorch file can run code hidden in it, on every version.
+    metadata:
+      title: Model file loaded with a tool that can run code hidden in it
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      references: ["https://docs.pytorch.org/docs/stable/generated/torch.load.html"]
+    patterns:
+      - pattern-either:
+          - pattern: torch.load(..., pickle_module=$MODULE, ...)
+          - pattern: torch.load($FILE, $DEVICE, $MODULE, ...)
       - pattern-not: torch.load(..., weights_only=$SETTING, ...)
 
   - id: torch-load-safety-off
